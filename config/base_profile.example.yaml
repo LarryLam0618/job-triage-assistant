@@ -1,0 +1,50 @@
+# PII-free candidate skill profile used as the sole LLM evaluation input.
+# Do NOT add name, email, phone, address, or HKID fields; startup validation rejects them.
+
+target_roles:
+  - "Junior Software Engineer"
+  - "Backend Software Engineer"
+  - "Full-Stack Developer"
+
+years_experience: 1.5
+
+languages:
+  - "Cantonese (Native)"
+  - "English (Fluent)"
+
+skills:
+  - "Python"
+  - "FastAPI"
+  - "SQLite"
+  - "PostgreSQL"
+  - "Docker"
+  - "Git"
+  - "REST API"
+  - "HTML"
+  - "JavaScript"
+  - "Linux"
+
+skill_aliases:
+  py: "Python"
+  python3: "Python"
+  postgres: "PostgreSQL"
+  psql: "PostgreSQL"
+  docker-compose: "Docker"
+  js: "JavaScript"
+  k8s: "Kubernetes"
+
+projects:
+  - id: "job-triage-tool"
+    summary: "Built a local-first FastAPI and SQLite WAL job triage service with Pydantic LLM output validation and SHA-256 artifact tracking."
+    stack:
+      - "Python"
+      - "FastAPI"
+      - "SQLite"
+      - "Docker"
+  - id: "rest-inventory-api"
+    summary: "Developed an asynchronous REST backend with automated pytest integration tests and database migrations."
+    stack:
+      - "Python"
+      - "PostgreSQL"
+      - "Docker"
+      - "Git"
