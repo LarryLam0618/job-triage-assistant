@@ -17,6 +17,7 @@ from app.db.database import DEFAULT_MIGRATIONS_DIR, open_db, run_migrations
 from app.db.repositories import JobRepository
 from app.services.evaluator import GeminiEvaluator
 from app.services.worker import EvalHandler, EvalWorker
+from app.ui.routes import router as ui_router
 
 logging.basicConfig(
     level=logging.INFO,
@@ -87,6 +88,7 @@ def create_app(
         allow_headers=["X-API-Key", "X-CSRF-Token", "Content-Type"],
     )
     application.include_router(api_router)
+    application.include_router(ui_router)
     return application
 
 

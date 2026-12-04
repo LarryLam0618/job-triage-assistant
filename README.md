@@ -1,0 +1,49 @@
+# Local-First IT Job Search Triage & CV Gap-Analysis Tool
+
+Single-user, local-first (`127.0.0.1`) job triage and CV gap-analysis tool built with **FastAPI**, **SQLite WAL**, **HTMX**, **Instructor + Gemini 2.5 Flash**, **Docker Compose**, and a **Chrome Manifest V3 Extension**.
+
+## Architecture Highlights
+
+* **Zero Anti-Scraping Fighting:** Captures already-rendered job postings from Chrome via an MV3 Background Service Worker (`ld+json` `JobPosting` -> per-domain selectors for LinkedIn, JobsDB, Indeed -> `window.getSelection()`), plus an HTTP-backed Batch CLI Importer (`typer` + `httpx`).
+* **Pre-LLM Deterministic Deduplication:** Canonicalizes portal tracking URLs (`UNIQUE(source, platform_job_id)` and `UNIQUE(canonical_url)`), hashes full cleaned JD text (`jd_sha256`), and flags cross-board reposts via `rapidfuzz.fuzz.token_sort_ratio >= 85` gated by a Seniority Guard.
+* **Durable Single-Process Queue & Orthogonal State:** FastAPI and `asyncio.Queue` share a single Python process with SQLite WAL (`busy_timeout=5000`) on a named Docker volume. Startup `lifespan` resets interrupted `EVALUATING` jobs to `PENDING_RETRY` and re-enqueues due jobs. Human `triage_status` (`NEW | SHORTLISTED | DISMISSED | APPLIED`) operates independently of `eval_status`.
+* **PII Isolation & Grounding Guardrails:** Only `config/base_profile.yaml` (validated at startup with contact/PII keys forbidden) is sent to Gemini 2.5 Flash inside per-request hex nonce XML fences (`<untrusted_jd_nonce_{hex}>`). Uploaded CV PDFs (`<= 5 MB`, `%PDF-` verified) stay strictly inside the local volume as SHA-256 audit blobs. LLM `matched_skills` are post-filtered against `base_profile.yaml` + aliases, downgrading empty `Strong Match` verdicts to `Stretch / Ambiguous` with `GROUNDING_WARNING`.
+
+## Quick Start (Docker Compose)
+
+1. Copy configuration templates and fill in secrets:
+   ```sh
+   cp .env.example .env
+   cp config/base_profile.example.yaml config/base_profile.yaml
+   ```
+   Edit `.env` (`APP_API_KEY`, `GEMINI_API_KEY`, and optionally `EXTENSION_ID`) and `config/base_profile.yaml` (skills, aliases, and projects only — never add name, email, phone, or address).
+2. Build and start on `127.0.0.1:8000`:
+   ```sh
+   docker compose up --build -d
+   curl -f http://127.0.0.1:8000/health
+   ```
+3. Open the HTMX dashboard at `http://127.0.0.1:8000`.
+
+## Chrome Extension (Manifest V3) Setup
+
+1. Open `chrome://extensions` in Chrome and enable **Developer mode**.
+2. Click **Load unpacked** and select the `extension/` folder.
+3. Open the extension's **Options** page, confirm `http://127.0.0.1:8000`, and paste your `APP_API_KEY` from `.env`. Press `Alt+S` (or click the extension icon) on any LinkedIn, JobsDB, or Indeed job page to capture.
+
+## Batch CLI Importer
+
+```sh
+uv run job-triage-cli ingest-batch tests/fixtures/jds_100.jsonl --api-key "<APP_API_KEY>"
+```
+
+## Verification & Tests
+
+```sh
+# Python lint, formatting, unit, crash-recovery, and 100-JD replay tests
+uv run ruff check app tests
+uv run ruff format --check app tests
+uv run pytest -v
+
+# Chrome Extension DOM extractor Vitest suite
+cd extension && npm install && npm test
+```

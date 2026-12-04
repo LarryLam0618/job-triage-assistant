@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block content %}
+<h2>CV Audit Snapshots (Local Volume Only)</h2>
+<p class="muted">Uploaded PDFs are stored strictly inside the local Docker volume by SHA-256 hash and are never parsed or sent to external LLM APIs.</p>
+
+<div class="card">
+  <form method="post" action="/ui/cvs/upload" enctype="multipart/form-data" hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>
+    <p class="muted">Note: Browser form uploads require HTMX or the REST API (`/api/cv/upload` with `X-API-Key`).</p>
+    <input type="file" name="file" accept="application/pdf,.pdf" required />
+    <button class="btn btn-primary" type="button"
+      hx-post="/ui/cvs/upload"
+      hx-encoding="multipart/form-data"
+      hx-include="closest form"
+      hx-swap="none"
+      onclick="setTimeout(() => location.reload(), 300)">Upload PDF (&lt;= 5 MB)</button>
+  </form>
+</div>
+
+<div class="card">
+  <h3 style="margin-top:0;">Stored CV Blobs</h3>
+  {% if not cvs %}
+    <p class="muted">No CV PDFs uploaded yet.</p>
+  {% else %}
+    <ul>
+      {% for cv in cvs %}
+        <li>
+          <strong>{{ cv.original_filename }}</strong> &mdash; <code>{{ cv.sha256[:12] }}</code> ({{ cv.size_bytes }} bytes, uploaded {{ cv.uploaded_at }})
+          &mdash; <a href="/api/cv/{{ cv.sha256 }}/download" style="color:var(--accent);">Download</a>
+        </li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+</div>
+{% endblock %}

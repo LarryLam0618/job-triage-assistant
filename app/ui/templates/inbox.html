@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block content %}
+<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.8rem; margin-bottom:1rem;">
+  <div class="tabs" style="margin-bottom:0;">
+    <a class="tab {% if active_tab == 'all' %}active{% endif %}" href="/?tab=all">All ({{ total if active_tab == 'all' else 'View' }})</a>
+    <a class="tab {% if active_tab == 'strong' %}active{% endif %}" href="/?tab=strong">Strong Match</a>
+    <a class="tab {% if active_tab == 'stretch' %}active{% endif %}" href="/?tab=stretch">Stretch / Ambiguous</a>
+    <a class="tab {% if active_tab == 'reject' %}active{% endif %}" href="/?tab=reject">Hard Reject</a>
+    <a class="tab {% if active_tab == 'failed' %}active{% endif %}" href="/?tab=failed">Failed / Retry</a>
+    <a class="tab {% if active_tab == 'applied' %}active{% endif %}" href="/?tab=applied">Applied</a>
+  </div>
+  <form method="get" action="/" style="display:flex; gap:0.4rem;">
+    <input type="hidden" name="tab" value="{{ active_tab }}" />
+    <input type="text" name="q" value="{{ q }}" placeholder="Search title, company, JD..." />
+    <button class="btn" type="submit">Filter</button>
+  </form>
+</div>
+
+{% if not jobs %}
+  <div class="card muted">No jobs match this filter yet. Capture a job from Chrome or run the Batch CLI Importer.</div>
+{% endif %}
+
+<div id="job-list">
+  {% for job in jobs %}
+    {% include "partials/job_row.html" %}
+  {% endfor %}
+</div>
+{% endblock %}

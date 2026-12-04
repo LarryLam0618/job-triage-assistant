@@ -1,0 +1,58 @@
+<div class="card" id="job-row-{{ job.id }}">
+  <div style="display:flex; justify-content:space-between; gap:0.8rem; flex-wrap:wrap;">
+    <div>
+      <a href="/ui/jobs/{{ job.id }}" style="color:var(--accent); font-weight:600; text-decoration:none; font-size:1.05rem;">
+        #{{ job.id }} {{ job.title or "(Untitled Role)" }}
+      </a>
+      <span class="muted">— {{ job.company or "Unknown Company" }} ({{ job.source }})</span>
+    </div>
+    <div>
+      {% if job.eval_tier == "Strong Match" %}
+        <span class="badge badge-strong">Strong Match</span>
+      {% elif job.eval_tier == "Stretch / Ambiguous" %}
+        <span class="badge badge-stretch">Stretch / Ambiguous</span>
+      {% elif job.eval_tier == "Hard Reject" %}
+        <span class="badge badge-reject">Hard Reject</span>
+      {% endif %}
+      <span class="badge badge-neutral">{{ job.eval_status }}</span>
+      <span class="badge badge-neutral">{{ job.triage_status }}</span>
+      {% if job.eval_grounding_warning %}
+        <span class="badge badge-stretch">GROUNDING_WARNING</span>
+      {% endif %}
+      {% if job.is_possible_duplicate %}
+        <span class="badge badge-stretch">Possible Duplicate of #{{ job.duplicate_of_job_id }}</span>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if job.eval_rejection_reason %}
+    <p style="margin:0.45rem 0 0; color:#fca5a5; font-size:0.9rem;">Reject reason: {{ job.eval_rejection_reason }}</p>
+  {% endif %}
+  {% if job.last_error %}
+    <p style="margin:0.45rem 0 0; color:#fca5a5; font-size:0.85rem;">Last error: {{ job.last_error }}</p>
+  {% endif %}
+  {% if job.eval_matched_skills %}
+    <p class="muted" style="margin:0.4rem 0 0;">Matched: {{ job.eval_matched_skills | join(", ") }}</p>
+  {% endif %}
+
+  <div class="row-actions">
+    <button class="btn" hx-post="/ui/jobs/{{ job.id }}/triage" hx-vals='{"triage_status": "SHORTLISTED"}' hx-target="#job-row-{{ job.id }}" hx-swap="outerHTML">Shortlist</button>
+    <button class="btn" hx-post="/ui/jobs/{{ job.id }}/triage" hx-vals='{"triage_status": "DISMISSED"}' hx-target="#job-row-{{ job.id }}" hx-swap="outerHTML">Dismiss</button>
+    {% if job.eval_status in ("FAILED_PERMANENT", "PENDING_RETRY") %}
+      <button class="btn" hx-post="/ui/jobs/{{ job.id }}/retry" hx-target="#job-row-{{ job.id }}" hx-swap="outerHTML">Retry Eval</button>
+    {% endif %}
+    {% if cvs %}
+      <form hx-post="/ui/jobs/{{ job.id }}/triage" hx-target="#job-row-{{ job.id }}" hx-swap="outerHTML" style="display:inline-flex; gap:0.35rem; align-items:center;">
+        <input type="hidden" name="triage_status" value="APPLIED" />
+        <select name="cv_sha256" required>
+          {% for cv in cvs %}
+            <option value="{{ cv.sha256 }}">{{ cv.original_filename }} ({{ cv.sha256[:8] }})</option>
+          {% endfor %}
+        </select>
+        <button class="btn btn-primary" type="submit">Mark Applied</button>
+      </form>
+    {% else %}
+      <a class="muted" href="/ui/cvs">Upload a CV PDF to mark Applied</a>
+    {% endif %}
+  </div>
+</div>

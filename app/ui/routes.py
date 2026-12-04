@@ -1,0 +1,207 @@
+"""HTMX UI routes protected by per-process X-CSRF-Token and loopback origin checks."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import status as http_status
+from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.templating import Jinja2Templates
+
+from app.api.auth import verify_ui_csrf
+from app.db.repositories import JobConflictError, JobRepository, ResourceNotFoundError
+from app.services.cv_store import CVTooLargeError, InvalidCVError, store_cv_pdf
+from app.services.evaluator import truncate_jd
+
+TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
+templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+
+router = APIRouter()
+
+
+def _get_repo(request: Request) -> JobRepository:
+    return request.app.state.repo
+
+
+RepoDep = Annotated[JobRepository, Depends(_get_repo)]
+UploadPdfDep = Annotated[UploadFile, File(...)]
+
+
+def _base_context(request: Request) -> dict:
+    return {
+        "request": request,
+        "csrf_token": request.app.state.ui_csrf_token,
+    }
+
+
+@router.get("/", response_class=HTMLResponse)
+async def inbox_page(
+    request: Request,
+    repo: RepoDep,
+    tab: str = Query(default="all"),
+    q: str = Query(default=""),
+) -> HTMLResponse:
+    """Render main daily triage inbox filtered by tier/status tab."""
+    tier: str | None = None
+    eval_status: str | None = None
+    triage_status: str | None = None
+
+    if tab == "strong":
+        tier = "Strong Match"
+    elif tab == "stretch":
+        tier = "Stretch / Ambiguous"
+    elif tab == "reject":
+        tier = "Hard Reject"
+    elif tab == "failed":
+        eval_status = "FAILED_PERMANENT"
+    elif tab == "applied":
+        triage_status = "APPLIED"
+
+    items, total = await repo.list_jobs(
+        triage_status=triage_status,
+        eval_status=eval_status,
+        tier=tier,
+        q=q.strip() or None,
+        limit=100,
+    )
+    cvs = await repo.list_cv_blobs()
+    return templates.TemplateResponse(
+        request,
+        "inbox.html",
+        {
+            **_base_context(request),
+            "jobs": items,
+            "total": total,
+            "active_tab": tab,
+            "q": q,
+            "cvs": cvs,
+        },
+    )
+
+
+@router.get("/ui/jobs/{job_id}", response_class=HTMLResponse)
+async def job_detail_page(
+    job_id: int,
+    request: Request,
+    repo: RepoDep,
+) -> HTMLResponse:
+    """Render full job detail, gap analysis, evaluated text drawer, and CV binding."""
+    profile_sha = request.app.state.loaded_profile.sha256
+    detail = await repo.get_job_detail(job_id, current_profile_sha256=profile_sha)
+    if detail is None:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail="Job not found")
+
+    evaluated_text, _ = truncate_jd(detail["cleaned_jd_text"])
+    cvs = await repo.list_cv_blobs()
+    return templates.TemplateResponse(
+        request,
+        "job_detail.html",
+        {
+            **_base_context(request),
+            "job": detail,
+            "evaluated_text": evaluated_text,
+            "cvs": cvs,
+        },
+    )
+
+
+@router.post("/ui/jobs/{job_id}/triage", dependencies=[Depends(verify_ui_csrf)])
+async def ui_triage_job(
+    job_id: int,
+    request: Request,
+    repo: RepoDep,
+    triage_status: Annotated[str, Form(...)],
+    cv_sha256: Annotated[str | None, Form()] = None,
+    notes: Annotated[str | None, Form()] = None,
+):
+    """Update triage status from HTMX row or detail page."""
+    try:
+        await repo.update_triage_status(
+            job_id=job_id,
+            triage_status=triage_status,
+            cv_sha256=cv_sha256 or None,
+            notes=notes or None,
+        )
+    except ResourceNotFoundError as exc:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except JobConflictError as exc:
+        raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    if request.headers.get("HX-Request") == "true":
+        items, _ = await repo.list_jobs(limit=100)
+        matched = next((item for item in items if item["id"] == job_id), None)
+        if matched is not None:
+            cvs = await repo.list_cv_blobs()
+            return templates.TemplateResponse(
+                request,
+                "partials/job_row.html",
+                {**_base_context(request), "job": matched, "cvs": cvs},
+            )
+    return RedirectResponse(url=f"/ui/jobs/{job_id}", status_code=http_status.HTTP_303_SEE_OTHER)
+
+
+@router.post("/ui/jobs/{job_id}/retry", dependencies=[Depends(verify_ui_csrf)])
+async def ui_retry_job(
+    job_id: int,
+    request: Request,
+    repo: RepoDep,
+):
+    """Retry a FAILED_PERMANENT or PENDING_RETRY job from HTMX UI."""
+    try:
+        await repo.reset_job_for_retry(job_id)
+    except ResourceNotFoundError as exc:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except JobConflictError as exc:
+        raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    request.app.state.worker.enqueue(job_id)
+    if request.headers.get("HX-Request") == "true":
+        items, _ = await repo.list_jobs(limit=100)
+        matched = next((item for item in items if item["id"] == job_id), None)
+        if matched is not None:
+            cvs = await repo.list_cv_blobs()
+            return templates.TemplateResponse(
+                request,
+                "partials/job_row.html",
+                {**_base_context(request), "job": matched, "cvs": cvs},
+            )
+    return RedirectResponse(url="/", status_code=http_status.HTTP_303_SEE_OTHER)
+
+
+@router.get("/ui/cvs", response_class=HTMLResponse)
+async def cv_manager_page(request: Request, repo: RepoDep) -> HTMLResponse:
+    """Render uploaded SHA-256 CV snapshot manager."""
+    cvs = await repo.list_cv_blobs()
+    return templates.TemplateResponse(
+        request,
+        "cv_manager.html",
+        {**_base_context(request), "cvs": cvs},
+    )
+
+
+@router.post("/ui/cvs/upload", dependencies=[Depends(verify_ui_csrf)])
+async def ui_upload_cv(
+    request: Request,
+    file: UploadPdfDep,
+    repo: RepoDep,
+) -> RedirectResponse:
+    """Upload a CV PDF snapshot via the Web UI."""
+    blob_dir: Path = request.app.state.settings.cv_blob_dir
+    try:
+        stored = await store_cv_pdf(file, blob_dir)
+    except InvalidCVError as exc:
+        raise HTTPException(status_code=http_status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except CVTooLargeError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_413_CONTENT_TOO_LARGE, detail=str(exc)
+        ) from exc
+
+    await repo.upsert_cv_blob(
+        sha256=stored.sha256,
+        original_filename=stored.original_filename,
+        size_bytes=stored.size_bytes,
+        storage_path=stored.storage_path,
+    )
+    return RedirectResponse(url="/ui/cvs", status_code=http_status.HTTP_303_SEE_OTHER)

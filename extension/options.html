@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Job Triage Extension Options</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 520px; margin: 2rem auto; padding: 0 1rem; color: #0f172a; }
+    label { display: block; font-weight: 600; margin-top: 1rem; }
+    input { width: 100%; padding: 0.5rem; margin-top: 0.35rem; box-sizing: border-box; }
+    button { margin-top: 1.2rem; padding: 0.6rem 1rem; cursor: pointer; }
+    #status { margin-top: 0.8rem; color: #15803d; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <h2>Local Job Triage Extension Settings</h2>
+  <form id="options-form">
+    <label for="apiBaseUrl">Local API Base URL</label>
+    <input id="apiBaseUrl" type="url" value="http://127.0.0.1:8000" required />
+
+    <label for="apiKey">APP_API_KEY (X-API-Key)</label>
+    <input id="apiKey" type="password" placeholder="Paste APP_API_KEY from .env" required />
+
+    <button type="submit">Save Settings</button>
+    <div id="status"></div>
+  </form>
+  <script src="options.js"></script>
+</body>
+</html>

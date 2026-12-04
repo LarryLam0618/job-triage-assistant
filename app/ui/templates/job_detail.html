@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block content %}
+<p><a href="/" style="color:var(--accent);">&larr; Back to Inbox</a></p>
+
+<div class="card">
+  <h2 style="margin-top:0;">#{{ job.id }} {{ job.title or "(Untitled Role)" }}</h2>
+  <p class="muted">{{ job.company or "Unknown Company" }} | Source: {{ job.source }} | <a href="{{ job.canonical_url }}" target="_blank" rel="noopener" style="color:var(--accent);">Canonical Link</a></p>
+  <div>
+    <span class="badge badge-neutral">eval_status: {{ job.eval_status }}</span>
+    <span class="badge badge-neutral">triage_status: {{ job.triage_status }}</span>
+    {% if job.is_stale_profile %}
+      <span class="badge badge-stretch">Stale Profile Evaluation</span>
+    {% endif %}
+    {% if job.was_truncated %}
+      <span class="badge badge-stretch">Truncated (&gt;14,000 chars)</span>
+    {% endif %}
+    {% if job.is_possible_duplicate %}
+      <span class="badge badge-stretch">Possible Duplicate of #{{ job.duplicate_of_job_id }}</span>
+    {% endif %}
+  </div>
+</div>
+
+{% if job.evaluation %}
+<div class="card">
+  <h3 style="margin-top:0;">Evaluation: {{ job.evaluation.tier }}</h3>
+  {% if job.evaluation.grounding_warning %}
+    <p style="color:#fcd34d;"><strong>GROUNDING_WARNING:</strong> Model returned Strong Match with zero verified skills in base_profile.yaml; automatically downgraded to Stretch / Ambiguous.</p>
+  {% endif %}
+  {% if job.evaluation.rejection_reason %}
+    <p style="color:#fca5a5;"><strong>Rejection Reason:</strong> {{ job.evaluation.rejection_reason }}</p>
+  {% endif %}
+  <p><strong>Verified Matched Skills:</strong> {{ job.evaluation.matched_skills | join(", ") or "None" }}</p>
+  {% if job.evaluation.filtered_out_skills %}
+    <p class="muted"><strong>Filtered Out (Unverified) Skills:</strong> {{ job.evaluation.filtered_out_skills | join(", ") }}</p>
+  {% endif %}
+  <p><strong>Missing Keywords:</strong> {{ job.evaluation.missing_keywords | join(", ") or "None" }}</p>
+
+  {% if job.evaluation.bullet_suggestions %}
+    <h4>Advisory Bullet Suggestions</h4>
+    <ul>
+      {% for item in job.evaluation.bullet_suggestions %}
+        <li>
+          <strong>[{{ item.target_project }}]</strong> {{ item.suggestion }}
+          {% if item.warning_flag %}<span class="badge badge-stretch">{{ item.warning_flag }}</span>{% endif %}
+        </li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+  <p class="muted">Model: {{ job.evaluation.model }} | Tokens: {{ job.evaluation.input_tokens }} in / {{ job.evaluation.output_tokens }} out | Latency: {{ job.evaluation.latency_ms }} ms</p>
+</div>
+{% endif %}
+
+<div class="card">
+  <h3 style="margin-top:0;">Application Provenance</h3>
+  {% if job.application %}
+    <p>Applied at {{ job.application.applied_at }} with CV <strong>{{ job.application.original_filename }}</strong> (<code>{{ job.application.cv_sha256[:12] }}</code>) &mdash; <a href="/api/cv/{{ job.application.cv_sha256 }}/download" style="color:var(--accent);">Download Snapshot PDF</a></p>
+    {% if job.application.notes %}<p class="muted">Notes: {{ job.application.notes }}</p>{% endif %}
+  {% elif cvs %}
+    <form method="post" action="/ui/jobs/{{ job.id }}/triage" hx-post="/ui/jobs/{{ job.id }}/triage" hx-swap="none" style="display:flex; flex-wrap:wrap; gap:0.5rem; align-items:center;">
+      <input type="hidden" name="triage_status" value="APPLIED" />
+      <select name="cv_sha256" required>
+        {% for cv in cvs %}
+          <option value="{{ cv.sha256 }}">{{ cv.original_filename }} ({{ cv.sha256[:8] }})</option>
+        {% endfor %}
+      </select>
+      <input type="text" name="notes" placeholder="Optional application note" />
+      <button class="btn btn-primary" type="submit" onclick="setTimeout(() => location.reload(), 200)">Mark Applied</button>
+    </form>
+  {% else %}
+    <p class="muted">No CV PDF uploaded yet. <a href="/ui/cvs" style="color:var(--accent);">Upload CV Snapshot</a></p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <details>
+    <summary style="cursor:pointer; font-weight:600;">View Exact Text Evaluated by LLM{% if job.was_truncated %} (Head 7k + Tail 7k){% endif %}</summary>
+    <pre>{{ evaluated_text }}</pre>
+  </details>
+</div>
+{% endblock %}

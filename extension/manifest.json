@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "Local Job Triage Capture",
+  "version": "0.1.0",
+  "description": "Capture clean job descriptions to the local 127.0.0.1 Job Triage Assistant.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "background": {
+    "service_worker": "background/service_worker.js",
+    "type": "module"
+  },
+  "options_page": "options.html",
+  "action": {
+    "default_title": "Capture Job to Local Triage (Alt+S)"
+  },
+  "commands": {
+    "capture-job": {
+      "suggested_key": {
+        "default": "Alt+S"
+      },
+      "description": "Capture the active job posting"
+    }
+  }
+}

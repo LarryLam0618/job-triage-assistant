@@ -234,7 +234,7 @@ class GeminiEvaluator:
             genai_client = genai.Client(api_key=settings.gemini_api_key)
             self.client = instructor.from_genai(
                 genai_client,
-                mode=instructor.Mode.GENAI_STRUCTURED_OUTPUTS,
+                mode=instructor.Mode.JSON,
                 use_async=True,
                 model=settings.gemini_model,
             )
