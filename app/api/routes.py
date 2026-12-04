@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 from typing import Annotated
 
@@ -12,6 +13,7 @@ from fastapi.responses import FileResponse
 
 from app.api.auth import require_api_key
 from app.api.schemas import (
+    ApplicationEventRequest,
     CVUploadResponse,
     HealthResponse,
     JobCaptureRequest,
@@ -23,6 +25,12 @@ from app.api.schemas import (
 from app.db.repositories import JobConflictError, JobRepository, ResourceNotFoundError
 from app.services.cv_store import CVTooLargeError, InvalidCVError, store_cv_pdf
 from app.services.dedup import canonicalize_url, clean_and_hash_jd, detect_fuzzy_duplicate
+from app.services.outcomes import (
+    InvalidEventDateError,
+    compute_outcome_report,
+    funnel_to_dict,
+    resolve_event_date,
+)
 
 router = APIRouter()
 
@@ -152,6 +160,66 @@ async def get_job(
     if detail is None:
         raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail="Job not found")
     return detail
+
+
+@router.post(
+    "/api/jobs/{job_id}/events",
+    status_code=http_status.HTTP_201_CREATED,
+    dependencies=[Depends(require_api_key)],
+)
+async def add_application_event(
+    job_id: int,
+    payload: ApplicationEventRequest,
+    repo: RepoDep,
+) -> dict:
+    """Record an outcome (screen, interview, offer, rejection, ...) for an applied job."""
+    try:
+        occurred_on = resolve_event_date(payload.occurred_on)
+        return await repo.add_application_event(
+            job_id, stage=payload.stage, occurred_on=occurred_on, notes=payload.notes
+        )
+    except InvalidEventDateError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+    except JobConflictError as exc:
+        raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
+@router.delete(
+    "/api/jobs/{job_id}/events/{event_id}",
+    status_code=http_status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_api_key)],
+)
+async def delete_application_event(job_id: int, event_id: int, repo: RepoDep) -> Response:
+    """Remove a mistaken outcome event."""
+    try:
+        await repo.delete_application_event(job_id, event_id)
+    except ResourceNotFoundError as exc:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return Response(status_code=http_status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/api/outcomes")
+async def get_outcomes(repo: RepoDep) -> dict:
+    """Application funnel overall and by tier, source and CV, plus stale applications."""
+    report = compute_outcome_report(await repo.list_application_outcome_rows(), date.today())
+    return {
+        **report,
+        "overall": funnel_to_dict(report["overall"]),
+        "by_tier": [funnel_to_dict(r) for r in report["by_tier"]],
+        "by_source": [funnel_to_dict(r) for r in report["by_source"]],
+        "by_cv": [funnel_to_dict(r) for r in report["by_cv"]],
+        "awaiting_reply": [
+            {
+                "job_id": a.job_id,
+                "title": a.title,
+                "company": a.company,
+                "applied_on": a.applied_on.isoformat(),
+            }
+            for a in report["awaiting_reply"]
+        ],
+    }
 
 
 @router.post(

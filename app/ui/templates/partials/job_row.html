@@ -16,6 +16,10 @@
       {% endif %}
       <span class="badge badge-neutral">{{ job.eval_status }}</span>
       <span class="badge badge-neutral">{{ job.triage_status }}</span>
+      {% if job.application_stage %}
+        {% set stage = job.application_stage %}
+        <span class="badge {% if stage in ('SCREEN', 'INTERVIEW', 'OFFER', 'ACCEPTED') %}badge-progress{% elif stage == 'REJECTED' %}badge-reject{% else %}badge-neutral{% endif %}">{{ stage_labels[stage] }}</span>
+      {% endif %}
       {% if job.eval_rejection_unverified %}
         <span class="badge badge-stretch">UNVERIFIED_REJECT</span>
       {% endif %}

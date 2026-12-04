@@ -2,18 +2,26 @@
 
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi import status as http_status
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from app.api.auth import verify_ui_csrf
 from app.db.repositories import JobConflictError, JobRepository, ResourceNotFoundError
 from app.services.cv_store import CVTooLargeError, InvalidCVError, store_cv_pdf
 from app.services.evaluator import truncate_jd
+from app.services.outcomes import (
+    OUTCOME_STAGES,
+    STAGE_LABELS,
+    InvalidEventDateError,
+    compute_outcome_report,
+    resolve_event_date,
+)
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
@@ -33,7 +41,15 @@ def _base_context(request: Request) -> dict:
     return {
         "request": request,
         "csrf_token": request.app.state.ui_csrf_token,
+        "stage_labels": STAGE_LABELS,
     }
+
+
+def _refresh_or_redirect(request: Request, url: str) -> Response:
+    """HTMX callers reload the current page; plain form posts follow a redirect."""
+    if request.headers.get("HX-Request") == "true":
+        return Response(status_code=http_status.HTTP_204_NO_CONTENT, headers={"HX-Refresh": "true"})
+    return RedirectResponse(url=url, status_code=http_status.HTTP_303_SEE_OTHER)
 
 
 @router.get("/", response_class=HTMLResponse)
@@ -103,7 +119,59 @@ async def job_detail_page(
             "job": detail,
             "evaluated_text": evaluated_text,
             "cvs": cvs,
+            "outcome_stages": OUTCOME_STAGES,
+            "today": date.today().isoformat(),
         },
+    )
+
+
+@router.post("/ui/jobs/{job_id}/events", dependencies=[Depends(verify_ui_csrf)])
+async def ui_add_application_event(
+    job_id: int,
+    request: Request,
+    repo: RepoDep,
+    stage: Annotated[str, Form(...)],
+    occurred_on: Annotated[str | None, Form()] = None,
+    notes: Annotated[str | None, Form()] = None,
+) -> Response:
+    """Record an outcome event from the job detail or outcomes page."""
+    if stage not in OUTCOME_STAGES:
+        raise HTTPException(
+            status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Unknown stage"
+        )
+    try:
+        event_date = resolve_event_date(occurred_on or None)
+    except (InvalidEventDateError, ValueError) as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
+    try:
+        await repo.add_application_event(
+            job_id, stage=stage, occurred_on=event_date, notes=(notes or "").strip()[:1000] or None
+        )
+    except JobConflictError as exc:
+        raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return _refresh_or_redirect(request, f"/ui/jobs/{job_id}")
+
+
+@router.post("/ui/jobs/{job_id}/events/{event_id}/delete", dependencies=[Depends(verify_ui_csrf)])
+async def ui_delete_application_event(
+    job_id: int, event_id: int, request: Request, repo: RepoDep
+) -> Response:
+    """Delete a mistaken outcome event."""
+    try:
+        await repo.delete_application_event(job_id, event_id)
+    except ResourceNotFoundError as exc:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return _refresh_or_redirect(request, f"/ui/jobs/{job_id}")
+
+
+@router.get("/ui/outcomes", response_class=HTMLResponse)
+async def outcomes_page(request: Request, repo: RepoDep) -> HTMLResponse:
+    """Render the application funnel and stale-application list."""
+    report = compute_outcome_report(await repo.list_application_outcome_rows(), date.today())
+    return templates.TemplateResponse(
+        request, "outcomes.html", {**_base_context(request), "report": report}
     )
 
 

@@ -373,6 +373,88 @@ class JobRepository:
         assert detail is not None
         return detail
 
+    async def add_application_event(
+        self,
+        job_id: int,
+        *,
+        stage: str,
+        occurred_on: str,
+        notes: str | None = None,
+    ) -> dict[str, Any]:
+        """Append an outcome event to a submitted application."""
+        app_cur = await self.db.execute(
+            "SELECT job_id FROM job_applications WHERE job_id = ?", (job_id,)
+        )
+        if await app_cur.fetchone() is None:
+            raise JobConflictError(f"Job {job_id} has no submitted application; mark it APPLIED")
+
+        cursor = await self.db.execute(
+            """
+            INSERT INTO application_events (job_id, stage, occurred_on, notes, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (job_id, stage, occurred_on, notes, utc_now_iso()),
+        )
+        await self.db.commit()
+        row_cur = await self.db.execute(
+            "SELECT * FROM application_events WHERE id = ?", (cursor.lastrowid,)
+        )
+        row = await row_cur.fetchone()
+        assert row is not None
+        return dict(row)
+
+    async def delete_application_event(self, job_id: int, event_id: int) -> None:
+        """Delete one outcome event (to correct a mistake)."""
+        cursor = await self.db.execute(
+            "DELETE FROM application_events WHERE id = ? AND job_id = ?", (event_id, job_id)
+        )
+        await self.db.commit()
+        if cursor.rowcount != 1:
+            raise ResourceNotFoundError(f"Event {event_id} not found for job {job_id}")
+
+    async def list_application_events(self, job_id: int) -> list[dict[str, Any]]:
+        """List a job's outcome events oldest first."""
+        cur = await self.db.execute(
+            """
+            SELECT * FROM application_events
+            WHERE job_id = ?
+            ORDER BY occurred_on ASC, id ASC
+            """,
+            (job_id,),
+        )
+        return [dict(row) for row in await cur.fetchall()]
+
+    async def list_application_outcome_rows(self) -> list[dict[str, Any]]:
+        """One row per submitted application with its latest tier, CV and events."""
+        cur = await self.db.execute(
+            """
+            SELECT
+                ja.job_id, ja.applied_at, ja.cv_sha256,
+                cb.original_filename AS cv_filename,
+                j.title, j.company, j.source,
+                (
+                    SELECT e.tier FROM evaluations e
+                    WHERE e.job_id = j.id
+                    ORDER BY e.id DESC
+                    LIMIT 1
+                ) AS tier
+            FROM job_applications ja
+            JOIN jobs j ON j.id = ja.job_id
+            LEFT JOIN cv_blobs cb ON cb.sha256 = ja.cv_sha256
+            ORDER BY ja.applied_at ASC, ja.job_id ASC
+            """
+        )
+        rows = [dict(row) for row in await cur.fetchall()]
+        events_cur = await self.db.execute(
+            "SELECT * FROM application_events ORDER BY occurred_on ASC, id ASC"
+        )
+        events_by_job: dict[int, list[dict[str, Any]]] = {}
+        for event in await events_cur.fetchall():
+            events_by_job.setdefault(int(event["job_id"]), []).append(dict(event))
+        for row in rows:
+            row["events"] = events_by_job.get(int(row["job_id"]), [])
+        return rows
+
     async def upsert_cv_blob(
         self,
         *,
@@ -470,7 +552,13 @@ class JobRepository:
                 e.matched_skills_json AS eval_matched_skills_json,
                 e.missing_keywords_json AS eval_missing_keywords_json,
                 ja.cv_sha256 AS applied_cv_sha256,
-                ja.applied_at AS applied_at
+                ja.applied_at AS applied_at,
+                (
+                    SELECT ae.stage FROM application_events ae
+                    WHERE ae.job_id = j.id
+                    ORDER BY ae.occurred_on DESC, ae.id DESC
+                    LIMIT 1
+                ) AS application_stage
             {base_from}
             ORDER BY j.captured_at DESC, j.id DESC
             LIMIT ? OFFSET ?
@@ -535,12 +623,19 @@ class JobRepository:
             (job_id,),
         )
         app_row = await app_cur.fetchone()
+        application: dict[str, Any] | None = None
+        if app_row is not None:
+            application = dict(app_row)
+            application["events"] = await self.list_application_events(job_id)
+            application["current_stage"] = (
+                application["events"][-1]["stage"] if application["events"] else "APPLIED"
+            )
 
         return {
             **job,
             "evaluation": evaluation,
             "is_stale_profile": is_stale_profile,
-            "application": dict(app_row) if app_row is not None else None,
+            "application": application,
         }
 
     async def count_daily_evaluations(self, utc_day_prefix: str | None = None) -> int:
@@ -565,6 +660,8 @@ class JobRepository:
         row["is_possible_duplicate"] = bool(row["is_possible_duplicate"])
         row["eval_grounding_warning"] = bool(row.get("eval_grounding_warning") or 0)
         row["eval_rejection_unverified"] = bool(row.get("eval_rejection_unverified") or 0)
+        if row.get("applied_at") and not row.get("application_stage"):
+            row["application_stage"] = "APPLIED"
         row["eval_matched_skills"] = (
             json.loads(row.pop("eval_matched_skills_json"))
             if row.get("eval_matched_skills_json")

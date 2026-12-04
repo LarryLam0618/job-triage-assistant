@@ -27,6 +27,16 @@
     input, select, textarea { background: #0f172a; color: var(--text); border: 1px solid var(--border); border-radius: 5px; padding: 0.4rem 0.6rem; }
     .muted { color: var(--muted); font-size: 0.88rem; }
     .row-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; margin-top: 0.6rem; }
+    .badge-progress { background: rgba(56, 189, 248, 0.2); color: #7dd3fc; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+    th, td { text-align: left; padding: 0.45rem 0.6rem; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    tr.thin td { color: var(--muted); }
+    .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 0.8rem; margin-bottom: 0.8rem; }
+    .stat .value { font-size: 1.6rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .timeline { list-style: none; padding: 0; margin: 0.6rem 0; }
+    .timeline li { display: flex; gap: 0.6rem; align-items: baseline; padding: 0.3rem 0; border-bottom: 1px dashed var(--border); }
     pre { background: #0b1120; padding: 0.8rem; border-radius: 6px; overflow-x: auto; white-space: pre-wrap; font-size: 0.84rem; }
   </style>
 </head>
@@ -34,6 +44,7 @@
   <header>
     <div>
       <a href="/">Job Triage Assistant</a>
+      <a href="/ui/outcomes">Outcomes</a>
       <a href="/ui/cvs">CV Snapshots</a>
     </div>
     <span class="muted">Local-First (127.0.0.1)</span>

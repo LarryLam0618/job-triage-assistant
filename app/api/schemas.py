@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -67,3 +68,13 @@ class HealthResponse(BaseModel):
     total_jobs: int
     queue_depth: int
     profile_sha256: str
+
+
+class ApplicationEventRequest(BaseModel):
+    """Outcome event appended to a submitted application."""
+
+    stage: Literal[
+        "SCREEN", "INTERVIEW", "OFFER", "ACCEPTED", "REJECTED", "WITHDRAWN", "NO_RESPONSE"
+    ]
+    occurred_on: date | None = None
+    notes: str | None = Field(default=None, max_length=1000)

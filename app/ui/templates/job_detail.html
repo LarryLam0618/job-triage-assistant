@@ -66,6 +66,29 @@
   {% if job.application %}
     <p>Applied at {{ job.application.applied_at }} with CV <strong>{{ job.application.original_filename }}</strong> (<code>{{ job.application.cv_sha256[:12] }}</code>) &mdash; <a href="/api/cv/{{ job.application.cv_sha256 }}/download" style="color:var(--accent);">Download Snapshot PDF</a></p>
     {% if job.application.notes %}<p class="muted">Notes: {{ job.application.notes }}</p>{% endif %}
+
+    <h4 style="margin-bottom:0.2rem;">Outcome: {{ stage_labels[job.application.current_stage] }}</h4>
+    <ul class="timeline">
+      <li><span class="muted">{{ job.application.applied_at[:10] }}</span> <span>Applied</span></li>
+      {% for event in job.application.events %}
+        <li>
+          <span class="muted">{{ event.occurred_on }}</span>
+          <strong>{{ stage_labels[event.stage] }}</strong>
+          {% if event.notes %}<span class="muted">{{ event.notes }}</span>{% endif %}
+          <button class="btn" style="margin-left:auto;" hx-post="/ui/jobs/{{ job.id }}/events/{{ event.id }}/delete" hx-confirm="Delete this event?">Delete</button>
+        </li>
+      {% endfor %}
+    </ul>
+    <form hx-post="/ui/jobs/{{ job.id }}/events" style="display:flex; flex-wrap:wrap; gap:0.5rem; align-items:center;">
+      <select name="stage" required aria-label="Outcome stage">
+        {% for stage in outcome_stages %}
+          <option value="{{ stage }}">{{ stage_labels[stage] }}</option>
+        {% endfor %}
+      </select>
+      <input type="date" name="occurred_on" value="{{ today }}" max="{{ today }}" aria-label="Date" />
+      <input type="text" name="notes" maxlength="1000" placeholder="Optional note (e.g. 2nd round, technical)" style="flex:1; min-width:12rem;" />
+      <button class="btn btn-primary" type="submit">Log outcome</button>
+    </form>
   {% elif cvs %}
     <form method="post" action="/ui/jobs/{{ job.id }}/triage" hx-post="/ui/jobs/{{ job.id }}/triage" hx-swap="none" style="display:flex; flex-wrap:wrap; gap:0.5rem; align-items:center;">
       <input type="hidden" name="triage_status" value="APPLIED" />

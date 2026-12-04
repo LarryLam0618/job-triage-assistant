@@ -364,3 +364,101 @@ async def test_unverified_reject_is_stored_and_rendered(tmp_path: Path) -> None:
         assert "UNVERIFIED_REJECT" in inbox.text
         assert "UNVERIFIED_REJECT" in page.text
         assert "not found in posting" in page.text
+
+
+async def test_outcome_events_api_ui_and_report(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    app = create_app(settings=settings, eval_handler=None)
+    async with app.router.lifespan_context(app):
+        repo = app.state.repo
+        ids = []
+        for n in (1, 2):
+            ids.append(
+                await repo.insert_captured_job(
+                    source="jobsdb",
+                    platform_job_id=f"o{n}",
+                    canonical_url=f"https://hk.jobsdb.com/job/o{n}",
+                    raw_url=f"https://hk.jobsdb.com/job/o{n}",
+                    company="Outcome Ltd",
+                    title=f"Backend Engineer {n}",
+                    cleaned_jd_text="Python FastAPI role in Hong Kong for junior engineers.",
+                    jd_sha256=f"outcome-{n}",
+                    extraction_method="cli_batch",
+                    is_possible_duplicate=False,
+                    duplicate_of_job_id=None,
+                )
+            )
+        applied_id, not_applied_id = ids
+        await repo.upsert_cv_blob(
+            sha256="c" * 64,
+            original_filename="cv_backend_v2.pdf",
+            size_bytes=1234,
+            storage_path=str(tmp_path / "cv.pdf"),
+        )
+        await repo.update_triage_status(applied_id, "APPLIED", cv_sha256="c" * 64)
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8000") as c:
+            api_headers = {"X-API-Key": API_KEY}
+            # Auth required, applied job required, future dates rejected.
+            assert (
+                await c.post(f"/api/jobs/{applied_id}/events", json={"stage": "SCREEN"})
+            ).status_code == 401
+            conflict = await c.post(
+                f"/api/jobs/{not_applied_id}/events", json={"stage": "SCREEN"}, headers=api_headers
+            )
+            assert conflict.status_code == 409
+            future = await c.post(
+                f"/api/jobs/{applied_id}/events",
+                json={"stage": "SCREEN", "occurred_on": "2999-01-01"},
+                headers=api_headers,
+            )
+            assert future.status_code == 422
+
+            created = await c.post(
+                f"/api/jobs/{applied_id}/events",
+                json={"stage": "SCREEN", "notes": "HR call"},
+                headers=api_headers,
+            )
+            assert created.status_code == 201
+            screen_id = created.json()["id"]
+
+            # UI logging needs the CSRF token and asks HTMX to refresh.
+            ui_headers = {"X-CSRF-Token": app.state.ui_csrf_token, "HX-Request": "true"}
+            assert (
+                await c.post(f"/ui/jobs/{applied_id}/events", data={"stage": "INTERVIEW"})
+            ).status_code == 403
+            ui_add = await c.post(
+                f"/ui/jobs/{applied_id}/events", data={"stage": "INTERVIEW"}, headers=ui_headers
+            )
+            assert ui_add.status_code == 204
+            assert ui_add.headers["HX-Refresh"] == "true"
+
+            detail = await c.get(f"/ui/jobs/{applied_id}")
+            assert "Outcome: Interview" in detail.text
+            assert "HR call" in detail.text
+            inbox = await c.get("/?tab=applied")
+            assert "badge-progress" in inbox.text and ">Interview<" in inbox.text
+
+            report = (await c.get("/api/outcomes")).json()
+            assert report["overall"]["applied"] == 1
+            assert report["overall"]["interviews"] == 1
+            assert report["by_cv"][0]["label"].startswith("cv_backend_v2.pdf")
+            assert report["by_cv"][0]["enough_data"] is False
+
+            page = await c.get("/ui/outcomes")
+            assert page.status_code == 200
+            assert "Reached interview" in page.text
+            assert "too few to compare" in page.text
+
+            # Deleting a mistaken event updates the current stage.
+            deleted = await c.delete(
+                f"/api/jobs/{applied_id}/events/{screen_id}", headers=api_headers
+            )
+            assert deleted.status_code == 204
+            events = await repo.list_application_events(applied_id)
+            assert [e["stage"] for e in events] == ["INTERVIEW"]
+            missing = await c.delete(
+                f"/api/jobs/{applied_id}/events/{screen_id}", headers=api_headers
+            )
+            assert missing.status_code == 404

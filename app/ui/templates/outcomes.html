@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block content %}
+{% macro pct(value) %}{% if value is none %}&ndash;{% else %}{{ "%.0f"|format(value * 100) }}%{% endif %}{% endmacro %}
+{% macro funnel_table(title, rows, note) %}
+<div class="card">
+  <h3 style="margin-top:0;">{{ title }}</h3>
+  {% if note %}<p class="muted" style="margin-top:0;">{{ note }}</p>{% endif %}
+  {% if rows %}
+  <table>
+    <thead>
+      <tr><th>Group</th><th class="num">Applied</th><th class="num">Replied</th><th class="num">Interview</th><th class="num">Offer</th><th></th></tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      <tr class="{% if not row.enough_data %}thin{% endif %}">
+        <td>{{ row.label }}</td>
+        <td class="num">{{ row.applied }}</td>
+        <td class="num">{{ row.responded }} ({{ pct(row.response_rate) }})</td>
+        <td class="num">{{ row.interviews }} ({{ pct(row.interview_rate) }})</td>
+        <td class="num">{{ row.offers }} ({{ pct(row.offer_rate) }})</td>
+        <td class="muted">{% if not row.enough_data %}too few to compare{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">No applications yet.</p>
+  {% endif %}
+</div>
+{% endmacro %}
+
+{% set overall = report.overall %}
+<h2 style="margin-top:0;">Application Outcomes</h2>
+
+{% if overall.applied == 0 %}
+  <div class="card muted">No applications yet. Mark a job as Applied with the CV you sent, then log replies, interviews and offers on its detail page.</div>
+{% else %}
+<div class="stats">
+  <div class="card stat"><div class="muted">Applied</div><div class="value">{{ overall.applied }}</div></div>
+  <div class="card stat"><div class="muted">Got a reply</div><div class="value">{{ pct(overall.response_rate) }}</div><div class="muted">{{ overall.responded }} of {{ overall.applied }}</div></div>
+  <div class="card stat"><div class="muted">Reached interview</div><div class="value">{{ pct(overall.interview_rate) }}</div><div class="muted">{{ overall.interviews }} of {{ overall.applied }}</div></div>
+  <div class="card stat"><div class="muted">Reached offer</div><div class="value">{{ pct(overall.offer_rate) }}</div><div class="muted">{{ overall.offers }} of {{ overall.applied }}</div></div>
+  <div class="card stat"><div class="muted">Median days to first reply</div><div class="value">{% if report.median_days_to_first_response is none %}&ndash;{% else %}{{ "%g"|format(report.median_days_to_first_response) }}{% endif %}</div><div class="muted">from {{ report.responses_with_dates }} replies</div></div>
+</div>
+
+<p class="muted">Rates count every application in the group, including ones still waiting for a reply, so recent applications pull rates down until they resolve. Groups with fewer than {{ report.min_group_size }} applications are greyed out: differences there are mostly noise.</p>
+
+{{ funnel_table("By triage tier", report.by_tier, "Latest tier the tool gave the job. Shows whether Strong Match picks actually get more interviews than Stretch.") }}
+{{ funnel_table("By CV version", report.by_cv, "Which CV snapshot you sent.") }}
+{{ funnel_table("By source", report.by_source, "") }}
+
+<div class="card">
+  <h3 style="margin-top:0;">No reply after {{ report.stale_after_days }} days ({{ report.awaiting_reply|length }})</h3>
+  {% if report.awaiting_reply %}
+  <table>
+    <thead><tr><th>Role</th><th>Applied</th><th></th></tr></thead>
+    <tbody>
+      {% for app in report.awaiting_reply %}
+      <tr>
+        <td><a href="/ui/jobs/{{ app.job_id }}" style="color:var(--accent);">#{{ app.job_id }} {{ app.title or "(Untitled Role)" }}</a> <span class="muted">{{ app.company or "" }}</span></td>
+        <td>{{ app.applied_on.isoformat() }}</td>
+        <td class="num"><button class="btn" hx-post="/ui/jobs/{{ app.job_id }}/events" hx-vals='{"stage": "NO_RESPONSE"}'>Mark no response</button></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">Nothing waiting longer than {{ report.stale_after_days }} days.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h3 style="margin-top:0;">Where applications are now</h3>
+  <p style="margin:0;">
+    {% for stage, count in report.current_stage_counts.items() if count %}
+      <span class="badge badge-neutral">{{ stage_labels[stage] }}: {{ count }}</span>
+    {% endfor %}
+  </p>
+</div>
+{% endif %}
+{% endblock %}
