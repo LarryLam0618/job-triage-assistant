@@ -1,5 +1,7 @@
 # Local-First IT Job Search Triage & CV Gap-Analysis Tool
 
+[![ci](https://github.com/LarryLam0618/job-triage-assistant/actions/workflows/ci.yml/badge.svg)](https://github.com/LarryLam0618/job-triage-assistant/actions/workflows/ci.yml)
+
 Single-user, local-first (`127.0.0.1`) job triage and CV gap-analysis tool built with **FastAPI**, **SQLite WAL**, **HTMX**, **Instructor + Gemini 2.5 Flash**, **Docker Compose**, and a **Chrome Manifest V3 Extension**.
 
 ## Architecture Highlights

@@ -1,0 +1,77 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python ${{ matrix.python-version }} (ruff + pytest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+      - name: Install dependencies from uv.lock
+        run: uv sync --locked
+      - name: Lint
+        run: uv run ruff check app tests
+      - name: Format check
+        run: uv run ruff format --check app tests
+      - name: Tests
+        run: uv run pytest -v
+
+  extension:
+    name: Chrome extension (vitest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: extension
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+      - run: npm ci
+      - run: npm test
+
+  docker:
+    name: Docker image builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build image
+        run: docker build --tag job-triage-assistant:ci .
+      - name: Smoke test /health
+        run: |
+          mkdir -p ci-config
+          cp config/base_profile.example.yaml ci-config/base_profile.yaml
+          docker run --detach --name app -p 127.0.0.1:8000:8000 \
+            -e APP_API_KEY=ci-secret-key -e GEMINI_API_KEY=ci-dummy-key \
+            -v "$PWD/ci-config/base_profile.yaml:/app/config/base_profile.yaml:ro" \
+            job-triage-assistant:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/health; then exit 0; fi
+            sleep 1
+          done
+          docker logs app
+          exit 1
