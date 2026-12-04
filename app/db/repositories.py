@@ -281,6 +281,24 @@ class JobRepository:
         await self.db.commit()
         return new_status
 
+    async def defer_job(self, job_id: int, *, retry_at: datetime, reason: str) -> None:
+        """Reschedule a job as PENDING_RETRY at retry_at without incrementing retry_count."""
+        now = utc_now_iso()
+        cursor = await self.db.execute(
+            """
+            UPDATE jobs
+            SET eval_status = 'PENDING_RETRY',
+                next_retry_at = ?,
+                last_error = ?,
+                updated_at = ?
+            WHERE id = ?
+            """,
+            (retry_at.astimezone(UTC).isoformat(), reason[:1000], now, job_id),
+        )
+        await self.db.commit()
+        if cursor.rowcount != 1:
+            raise ResourceNotFoundError(f"Job {job_id} not found")
+
     async def reset_job_for_retry(self, job_id: int) -> None:
         """Reset FAILED_PERMANENT or PENDING_RETRY job to CAPTURED for immediate retry."""
         cur = await self.db.execute("SELECT eval_status FROM jobs WHERE id = ?", (job_id,))

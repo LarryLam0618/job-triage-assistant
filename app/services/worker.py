@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from typing import Any
 
 from app.db.repositories import JobRepository
@@ -16,6 +17,14 @@ EvalHandler = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 
 class RetryableEvalError(Exception):
     """Transient evaluation failure eligible for exponential backoff retry."""
+
+
+class DeferredEvalError(Exception):
+    """Evaluation cannot run until a known time; reschedule without consuming a retry."""
+
+    def __init__(self, message: str, *, retry_at: datetime) -> None:
+        super().__init__(message)
+        self.retry_at = retry_at
 
 
 class EvalWorker:
@@ -123,6 +132,14 @@ class EvalWorker:
         try:
             result = await self.eval_handler(job)
             await self.repo.save_evaluation_success(job_id=job_id, **result)
+        except DeferredEvalError as exc:
+            await self.repo.defer_job(job_id, retry_at=exc.retry_at, reason=str(exc))
+            logger.info(
+                "Evaluation deferred for job_id=%d until %s: %s",
+                job_id,
+                exc.retry_at.isoformat(),
+                exc,
+            )
         except Exception as exc:  # noqa: BLE001
             new_status = await self.repo.mark_retry_or_failed(
                 job_id,

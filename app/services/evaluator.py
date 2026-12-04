@@ -9,6 +9,7 @@ import secrets
 import time
 from collections import deque
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 import instructor
@@ -17,6 +18,7 @@ from pydantic import BaseModel, Field, model_validator
 
 from app.config import LoadedProfile, Settings
 from app.db.repositories import JobRepository
+from app.services.worker import DeferredEvalError
 
 PROMPT_VERSION = "v1"
 DEFAULT_MAX_JD_CHARS = 14000
@@ -25,8 +27,18 @@ DEFAULT_REQUEST_TIMEOUT_SECONDS = 15.0
 _NONCE_TAG_RE = re.compile(r"</?untrusted_jd_nonce_[a-zA-Z0-9_]*>?", re.IGNORECASE)
 
 
-class DailyQuotaExceededError(Exception):
-    """Raised when MAX_DAILY_EVALS circuit breaker is tripped."""
+class DailyQuotaExceededError(DeferredEvalError):
+    """Raised when MAX_DAILY_EVALS circuit breaker is tripped.
+
+    The worker defers the job until the quota window resets instead of
+    counting it as a failed attempt.
+    """
+
+
+def next_quota_reset(now: datetime | None = None) -> datetime:
+    """Return the next UTC midnight, when count_daily_evaluations starts from zero."""
+    current = (now or datetime.now(UTC)).astimezone(UTC)
+    return datetime(current.year, current.month, current.day, tzinfo=UTC) + timedelta(days=1)
 
 
 class BulletSuggestion(BaseModel):
@@ -244,7 +256,8 @@ class GeminiEvaluator:
         daily_count = await self.repo.count_daily_evaluations()
         if daily_count >= self.settings.max_daily_evals:
             raise DailyQuotaExceededError(
-                f"Daily evaluation cap reached ({daily_count}/{self.settings.max_daily_evals})"
+                f"Daily evaluation cap reached ({daily_count}/{self.settings.max_daily_evals})",
+                retry_at=next_quota_reset(),
             )
 
         system_prompt, user_prompt, was_truncated = build_fenced_prompt(
