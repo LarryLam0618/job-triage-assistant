@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block content %}
+{% set rejects_q = "&include_rejects=true" if include_rejects else "" %}
+<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.8rem; margin-bottom:1rem;">
+  <h2 style="margin:0;">Skill Gaps</h2>
+  <div class="tabs" style="margin-bottom:0;">
+    <a class="tab {% if window == '30' %}active{% endif %}" href="/ui/skills?window=30{{ rejects_q }}">Last 30 days</a>
+    <a class="tab {% if window == '90' %}active{% endif %}" href="/ui/skills?window=90{{ rejects_q }}">Last 90 days</a>
+    <a class="tab {% if window == 'all' %}active{% endif %}" href="/ui/skills?window=all{{ rejects_q }}">All time</a>
+    {% if include_rejects %}
+      <a class="tab active" href="/ui/skills?window={{ window }}">Including Hard Reject</a>
+    {% else %}
+      <a class="tab" href="/ui/skills?window={{ window }}&include_rejects=true">Include Hard Reject</a>
+    {% endif %}
+  </div>
+</div>
+
+<p class="muted">Skills the evaluator listed as missing, counted once per job, across {{ report.jobs_considered }} evaluated job{{ "" if report.jobs_considered == 1 else "s" }}{% if not include_rejects %} (Hard Reject jobs excluded){% endif %}. A keyword only counts when it literally appears in that posting, and skills already in your base_profile.yaml are left out.</p>
+
+{% if report.jobs_considered and not report.enough_data %}
+  <div class="card" style="border-color:var(--warn);"><span style="color:#fcd34d;">Only {{ report.jobs_considered }} jobs so far.</span> <span class="muted">Rankings settle after about {{ report.min_jobs_for_trends }}; treat this as a rough first look.</span></div>
+{% endif %}
+
+{% if not report.gaps %}
+  <div class="card muted">{% if report.jobs_considered %}No verified missing skills in this window.{% else %}No evaluated jobs in this window yet. Capture postings from Chrome or run the Batch CLI Importer.{% endif %}</div>
+{% else %}
+<div class="card">
+  {% set top = report.gaps[0].jobs %}
+  <table>
+    <thead>
+      <tr>
+        <th>Skill</th>
+        <th style="width:30%;">Asked for in</th>
+        <th class="num" title="Jobs rated Stretch: learning this skill could turn them into matches">In Stretch jobs</th>
+        <th class="num">In Strong jobs</th>
+        {% if include_rejects %}<th class="num">In Hard Reject</th>{% endif %}
+        <th class="num">Jobs you applied to</th>
+        <th>Examples</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for gap in report.gaps %}
+      <tr>
+        <td><strong>{{ gap.label }}</strong></td>
+        <td>
+          <div style="display:flex; align-items:center; gap:0.5rem;">
+            <div class="bar-track"><div class="bar" style="width: {{ (gap.jobs / top * 100)|round(1) }}%;"></div></div>
+            <span style="white-space:nowrap; font-variant-numeric:tabular-nums;">{{ gap.jobs }} ({{ "%.0f"|format(gap.share * 100) }}%)</span>
+          </div>
+        </td>
+        <td class="num">{{ gap.stretch }}</td>
+        <td class="num">{{ gap.strong }}</td>
+        {% if include_rejects %}<td class="num">{{ gap.reject }}</td>{% endif %}
+        <td class="num">{{ gap.applied }}</td>
+        <td>{% for job_id in gap.example_job_ids %}<a href="/ui/jobs/{{ job_id }}" style="color:var(--accent); margin-right:0.35rem;">#{{ job_id }}</a>{% endfor %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if report.total_distinct_gaps > report.gaps|length %}
+    <p class="muted" style="margin-bottom:0;">Showing the top {{ report.gaps|length }} of {{ report.total_distinct_gaps }} missing skills.</p>
+  {% endif %}
+</div>
+<p class="muted">Where to start: skills high in <strong>In Stretch jobs</strong> are the ones most likely to turn near-misses into matches. Add a skill to base_profile.yaml only once you can show it in a project.</p>
+{% endif %}
+
+{% if report.unverified_keywords or report.already_have_keywords %}
+<div class="card">
+  <details>
+    <summary style="cursor:pointer; font-weight:600;">Keywords left out of the ranking</summary>
+    {% if report.unverified_keywords %}
+      <p class="muted">Not found in the posting text (likely model noise):
+        {% for kw, n in report.unverified_keywords %}<span class="badge badge-neutral">{{ kw }} &times;{{ n }}</span>{% endfor %}
+      </p>
+    {% endif %}
+    {% if report.already_have_keywords %}
+      <p class="muted">Already in your profile (from evaluations made before you added them):
+        {% for kw, n in report.already_have_keywords %}<span class="badge badge-neutral">{{ kw }} &times;{{ n }}</span>{% endfor %}
+      </p>
+    {% endif %}
+  </details>
+</div>
+{% endif %}
+{% endblock %}

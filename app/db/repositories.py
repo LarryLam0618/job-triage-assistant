@@ -455,6 +455,38 @@ class JobRepository:
             row["events"] = events_by_job.get(int(row["job_id"]), [])
         return rows
 
+    async def list_latest_evaluations_for_gaps(
+        self, captured_since: str | None = None
+    ) -> list[dict[str, Any]]:
+        """One row per evaluated job (latest evaluation) for skill-gap aggregation."""
+        params: list[Any] = []
+        since_clause = ""
+        if captured_since:
+            since_clause = "AND j.captured_at >= ?"
+            params.append(captured_since)
+        cur = await self.db.execute(
+            f"""
+            SELECT j.id AS job_id, j.title, j.cleaned_jd_text, j.triage_status,
+                   e.tier, e.missing_keywords_json
+            FROM jobs j
+            JOIN evaluations e ON e.id = (
+                SELECT e2.id FROM evaluations e2
+                WHERE e2.job_id = j.id
+                ORDER BY e2.id DESC
+                LIMIT 1
+            )
+            WHERE j.eval_status = 'EVALUATED' {since_clause}
+            ORDER BY j.captured_at DESC, j.id DESC
+            """,
+            params,
+        )
+        rows = []
+        for row in await cur.fetchall():
+            item = dict(row)
+            item["missing_keywords"] = json.loads(item.pop("missing_keywords_json") or "[]")
+            rows.append(item)
+        return rows
+
     async def upsert_cv_blob(
         self,
         *,

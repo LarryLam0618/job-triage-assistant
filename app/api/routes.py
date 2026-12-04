@@ -31,6 +31,7 @@ from app.services.outcomes import (
     funnel_to_dict,
     resolve_event_date,
 )
+from app.services.skill_gaps import captured_since_for, compute_skill_gaps
 
 router = APIRouter()
 
@@ -220,6 +221,23 @@ async def get_outcomes(repo: RepoDep) -> dict:
             for a in report["awaiting_reply"]
         ],
     }
+
+
+@router.get("/api/skills/gaps")
+async def get_skill_gaps(
+    request: Request,
+    repo: RepoDep,
+    window: str = Query(default="90"),
+    include_rejects: bool = Query(default=False),
+) -> dict:
+    """Most frequently missing skills across evaluated jobs in the window."""
+    window, since = captured_since_for(window)
+    report = compute_skill_gaps(
+        await repo.list_latest_evaluations_for_gaps(since),
+        request.app.state.loaded_profile,
+        include_rejects=include_rejects,
+    )
+    return {**report, "window": window, "gaps": [g.as_dict() for g in report["gaps"]]}
 
 
 @router.post(

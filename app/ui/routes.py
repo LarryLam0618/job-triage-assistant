@@ -22,6 +22,7 @@ from app.services.outcomes import (
     compute_outcome_report,
     resolve_event_date,
 )
+from app.services.skill_gaps import captured_since_for, compute_skill_gaps
 
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
@@ -164,6 +165,32 @@ async def ui_delete_application_event(
     except ResourceNotFoundError as exc:
         raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return _refresh_or_redirect(request, f"/ui/jobs/{job_id}")
+
+
+@router.get("/ui/skills", response_class=HTMLResponse)
+async def skill_gaps_page(
+    request: Request,
+    repo: RepoDep,
+    window: str = Query(default="90"),
+    include_rejects: bool = Query(default=False),
+) -> HTMLResponse:
+    """Render the ranked list of skills most often missing from evaluated jobs."""
+    window, since = captured_since_for(window)
+    report = compute_skill_gaps(
+        await repo.list_latest_evaluations_for_gaps(since),
+        request.app.state.loaded_profile,
+        include_rejects=include_rejects,
+    )
+    return templates.TemplateResponse(
+        request,
+        "skill_gaps.html",
+        {
+            **_base_context(request),
+            "report": report,
+            "window": window,
+            "include_rejects": include_rejects,
+        },
+    )
 
 
 @router.get("/ui/outcomes", response_class=HTMLResponse)

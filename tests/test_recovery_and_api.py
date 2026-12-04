@@ -462,3 +462,50 @@ async def test_outcome_events_api_ui_and_report(tmp_path: Path) -> None:
                 f"/api/jobs/{applied_id}/events/{screen_id}", headers=api_headers
             )
             assert missing.status_code == 404
+
+
+async def test_skill_gaps_api_and_page(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    app = create_app(settings=settings, eval_handler=None)
+    async with app.router.lifespan_context(app):
+        repo = app.state.repo
+        for n, (text, missing) in enumerate(
+            [
+                ("Python with Kubernetes and Terraform.", ["Kubernetes", "Terraform"]),
+                ("FastAPI on k8s.", ["k8s"]),
+                ("Python role.", ["Rust"]),  # not in text -> unverified
+            ],
+            start=1,
+        ):
+            job_id = await repo.insert_captured_job(
+                source="jobsdb",
+                platform_job_id=f"g{n}",
+                canonical_url=f"https://hk.jobsdb.com/job/g{n}",
+                raw_url=f"https://hk.jobsdb.com/job/g{n}",
+                company="Gap Ltd",
+                title="Backend Engineer",
+                cleaned_jd_text=text,
+                jd_sha256=f"gap-{n}",
+                extraction_method="cli_batch",
+                is_possible_duplicate=False,
+                duplicate_of_job_id=None,
+            )
+            await repo.mark_evaluating(job_id)
+            payload = await _stub_eval_success({})
+            payload.update(tier="Stretch / Ambiguous", missing_keywords=missing)
+            await repo.save_evaluation_success(job_id=job_id, **payload)
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8000") as c:
+            data = (await c.get("/api/skills/gaps?window=all")).json()
+            assert data["jobs_considered"] == 3
+            assert [(g["keyword"], g["jobs"]) for g in data["gaps"]] == [
+                ("Kubernetes", 2),
+                ("Terraform", 1),
+            ]
+            assert data["unverified_keywords"] == [["Rust", 1]]
+
+            page = await c.get("/ui/skills?window=all")
+            assert page.status_code == 200
+            assert "Kubernetes" in page.text and "Only 3 jobs so far" in page.text
+            assert 'href="/ui/skills"' in page.text  # nav link
