@@ -1,0 +1,323 @@
+"""Integration tests for REST endpoints, auth, CV upload, and startup crash recovery."""
+
+from __future__ import annotations
+
+import asyncio
+import shutil
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from app.config import Settings
+from app.db.database import DEFAULT_MIGRATIONS_DIR, open_db, run_migrations
+from app.main import create_app
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+API_KEY = "test-secret-api-key-1234"
+
+
+def _make_settings(tmp_path: Path) -> Settings:
+    profile_path = tmp_path / "base_profile.yaml"
+    shutil.copy2(REPO_ROOT / "config" / "base_profile.example.yaml", profile_path)
+    return Settings(
+        app_api_key=API_KEY,
+        gemini_api_key="dummy-gemini-key",
+        sqlite_path=tmp_path / "data" / "jobs.db",
+        cv_blob_dir=tmp_path / "data" / "cv_blobs",
+        backup_dir=tmp_path / "data" / "backups",
+        profile_path=profile_path,
+    )
+
+
+async def _stub_eval_success(job: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "was_truncated": False,
+        "profile_sha256": "stub_profile_sha",
+        "prompt_version": "v1",
+        "provider": "gemini",
+        "model": "gemini-2.5-flash",
+        "tier": "Strong Match",
+        "rejection_reason": None,
+        "matched_skills": ["Python", "FastAPI"],
+        "filtered_out_skills": [],
+        "missing_keywords": [],
+        "bullet_suggestions": [],
+        "grounding_warning": False,
+        "input_tokens": 100,
+        "output_tokens": 50,
+        "latency_ms": 25,
+    }
+
+
+async def test_capture_dedup_auth_and_cv_upload_flow(tmp_path: Path) -> None:
+    app = create_app(settings=_make_settings(tmp_path), eval_handler=_stub_eval_success)
+    headers = {"X-API-Key": API_KEY}
+
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://127.0.0.1:8000"
+        ) as client:
+            health_resp = await client.get("/health")
+            assert health_resp.status_code == 200
+            assert health_resp.json()["status"] == "ok"
+
+            # Missing API key rejected.
+            unauth = await client.post(
+                "/api/jobs/capture",
+                json={
+                    "source": "linkedin",
+                    "raw_url": "https://www.linkedin.com/jobs/view/111",
+                    "cleaned_text": "Python FastAPI backend role in Hong Kong.",
+                },
+            )
+            assert unauth.status_code == 401
+
+            # Initial capture succeeds with 202 Accepted.
+            cap1 = await client.post(
+                "/api/jobs/capture",
+                headers=headers,
+                json={
+                    "source": "linkedin",
+                    "raw_url": "https://www.linkedin.com/jobs/view/111/?trk=feed",
+                    "company": "Harbour Tech Limited",
+                    "title": "Backend Software Engineer",
+                    "cleaned_text": "Looking for Python and FastAPI developer with 1-2 years exp.",
+                    "extraction_method": "json_ld",
+                },
+            )
+            assert cap1.status_code == 202
+            body1 = cap1.json()
+            assert body1["duplicate_status"] == "new"
+            job_id = body1["job_id"]
+
+            # Re-capture via search currentJobId URL returns 200 exact_duplicate.
+            cap_dup = await client.post(
+                "/api/jobs/capture",
+                headers=headers,
+                json={
+                    "source": "linkedin",
+                    "raw_url": "https://www.linkedin.com/jobs/search/?currentJobId=111",
+                    "cleaned_text": "Looking for Python and FastAPI developer with 1-2 years exp.",
+                    "extraction_method": "selector",
+                },
+            )
+            assert cap_dup.status_code == 200
+            assert cap_dup.json()["duplicate_status"] == "exact_duplicate"
+            assert cap_dup.json()["job_id"] == job_id
+
+            # Cross-board same role triggers Layer 2 possible_duplicate.
+            cap_fuzzy = await client.post(
+                "/api/jobs/capture",
+                headers=headers,
+                json={
+                    "source": "indeed",
+                    "raw_url": "https://hk.indeed.com/viewjob?jk=xyz999",
+                    "company": "Harbour Tech Ltd",
+                    "title": "Software Engineer, Backend (Hong Kong)",
+                    "cleaned_text": "Different wording but same Harbour Tech backend role.",
+                    "extraction_method": "selector",
+                },
+            )
+            assert cap_fuzzy.status_code == 202
+            assert cap_fuzzy.json()["duplicate_status"] == "possible_duplicate"
+            assert cap_fuzzy.json()["duplicate_of_job_id"] == job_id
+
+            # Allow worker loop to finish evaluating queued jobs.
+            await asyncio.sleep(0.1)
+            detail = await client.get(f"/api/jobs/{job_id}")
+            assert detail.status_code == 200
+            assert detail.json()["eval_status"] == "EVALUATED"
+            assert detail.json()["evaluation"]["tier"] == "Strong Match"
+
+            # Reject non-PDF upload and oversized PDF.
+            bad_pdf = await client.post(
+                "/api/cv/upload",
+                headers=headers,
+                files={"file": ("notes.txt", b"not a pdf", "text/plain")},
+            )
+            assert bad_pdf.status_code == 400
+
+            huge_pdf = await client.post(
+                "/api/cv/upload",
+                headers=headers,
+                files={"file": ("big.pdf", b"%PDF-" + b"0" * (5 * 1024 * 1024), "application/pdf")},
+            )
+            assert huge_pdf.status_code == 413
+
+            # Valid PDF upload + idempotent duplicate hash + APPLIED triage binding.
+            pdf_bytes = b"%PDF-1.4\n%sample cv content\n"
+            up1 = await client.post(
+                "/api/cv/upload",
+                headers=headers,
+                files={"file": ("CV_Backend.pdf", pdf_bytes, "application/pdf")},
+            )
+            assert up1.status_code == 201
+            cv_sha = up1.json()["sha256"]
+
+            up2 = await client.post(
+                "/api/cv/upload",
+                headers=headers,
+                files={"file": ("CV_Backend_copy.pdf", pdf_bytes, "application/pdf")},
+            )
+            assert up2.status_code == 200
+            assert up2.json()["duplicate"] is True
+
+            # APPLIED without cv_sha256 returns 409 Conflict.
+            bad_triage = await client.patch(
+                f"/api/jobs/{job_id}/triage",
+                headers=headers,
+                json={"triage_status": "APPLIED"},
+            )
+            assert bad_triage.status_code == 409
+
+            good_triage = await client.patch(
+                f"/api/jobs/{job_id}/triage",
+                headers=headers,
+                json={
+                    "triage_status": "APPLIED",
+                    "cv_sha256": cv_sha,
+                    "notes": "Submitted via LinkedIn",
+                },
+            )
+            assert good_triage.status_code == 200
+            assert good_triage.json()["triage_status"] == "APPLIED"
+            assert good_triage.json()["application"]["cv_sha256"] == cv_sha
+
+            dl = await client.get(f"/api/cv/{cv_sha}/download")
+            assert dl.status_code == 200
+            assert dl.content == pdf_bytes
+
+
+async def test_startup_crash_recovery_and_permanent_failure_retry(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    db = await open_db(settings.sqlite_path)
+    now = datetime.now(UTC)
+    past_iso = (now - timedelta(minutes=5)).isoformat()
+    future_iso = (now + timedelta(minutes=30)).isoformat()
+    try:
+        await run_migrations(db, settings.sqlite_path, DEFAULT_MIGRATIONS_DIR)
+        # Seed: 1 EVALUATING (interrupted), 1 CAPTURED, 1 due PENDING_RETRY, 1 future PENDING_RETRY.
+        rows = [
+            (
+                "other",
+                None,
+                "https://ex.com/1",
+                "https://ex.com/1",
+                "jd one text content",
+                "h1",
+                "EVALUATING",
+                None,
+                0,
+            ),
+            (
+                "other",
+                None,
+                "https://ex.com/2",
+                "https://ex.com/2",
+                "jd two text content",
+                "h2",
+                "CAPTURED",
+                None,
+                0,
+            ),
+            (
+                "other",
+                None,
+                "https://ex.com/3",
+                "https://ex.com/3",
+                "jd three text content",
+                "h3",
+                "PENDING_RETRY",
+                past_iso,
+                1,
+            ),
+            (
+                "other",
+                None,
+                "https://ex.com/4",
+                "https://ex.com/4",
+                "jd four text content",
+                "h4",
+                "PENDING_RETRY",
+                future_iso,
+                1,
+            ),
+        ]
+        for r in rows:
+            await db.execute(
+                """
+                INSERT INTO jobs (
+                    source, platform_job_id, canonical_url, raw_url,
+                    cleaned_jd_text, jd_sha256, extraction_method,
+                    eval_status, next_retry_at, retry_count, captured_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'cli_batch', ?, ?, ?, ?, ?)
+                """,
+                (*r, past_iso, past_iso),
+            )
+        await db.commit()
+    finally:
+        await db.close()
+
+    # Boot app with failing handler on job 1/2/3 to test recovery + retry_count -> FAILED_PERMANENT.
+    async def failing_handler(job: dict[str, Any]) -> dict[str, Any]:
+        if job["id"] == 1:
+            raise RuntimeError("simulated timeout")
+        return await _stub_eval_success(job)
+
+    app = create_app(settings=settings, eval_handler=failing_handler)
+    async with app.router.lifespan_context(app):
+        await asyncio.sleep(0.15)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://127.0.0.1:8000"
+        ) as client:
+            j1 = (await client.get("/api/jobs/1")).json()
+            j2 = (await client.get("/api/jobs/2")).json()
+            j3 = (await client.get("/api/jobs/3")).json()
+            j4 = (await client.get("/api/jobs/4")).json()
+
+            # Job 1 reset from EVALUATING -> PENDING_RETRY and ran once, incrementing retry_count.
+            assert j1["eval_status"] == "PENDING_RETRY"
+            assert j1["retry_count"] == 1
+            # Job 2 (CAPTURED) and Job 3 (due PENDING_RETRY) were re-enqueued and evaluated.
+            assert j2["eval_status"] == "EVALUATED"
+            assert j3["eval_status"] == "EVALUATED"
+            # Job 4 (future next_retry_at) stayed PENDING_RETRY.
+            assert j4["eval_status"] == "PENDING_RETRY"
+            assert j4["retry_count"] == 1
+
+            # Force job 1 to FAILED_PERMANENT by exhausting retries, then manually retry + dismiss.
+            await app.state.repo.mark_retry_or_failed(1, "err2", max_retries=3)
+            status_after_3 = await app.state.repo.mark_retry_or_failed(1, "err3", max_retries=3)
+            assert status_after_3 == "FAILED_PERMANENT"
+
+            # Orthogonal triage works even while FAILED_PERMANENT.
+            dismiss_resp = await client.patch(
+                "/api/jobs/1/triage",
+                headers={"X-API-Key": API_KEY},
+                json={"triage_status": "DISMISSED"},
+            )
+            assert dismiss_resp.status_code == 200
+            assert dismiss_resp.json()["triage_status"] == "DISMISSED"
+
+            # Manual retry on FAILED_PERMANENT returns 202; retry on EVALUATED returns 409.
+            retry_ok = await client.post("/api/jobs/1/retry", headers={"X-API-Key": API_KEY})
+            assert retry_ok.status_code == 202
+            retry_conflict = await client.post("/api/jobs/2/retry", headers={"X-API-Key": API_KEY})
+            assert retry_conflict.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_retry_route_returns_404_for_missing_job(tmp_path: Path) -> None:
+    app = create_app(settings=_make_settings(tmp_path), eval_handler=_stub_eval_success)
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(
+            transport=transport, base_url="http://127.0.0.1:8000"
+        ) as client:
+            resp = await client.post("/api/jobs/9999/retry", headers={"X-API-Key": API_KEY})
+            assert resp.status_code == 404

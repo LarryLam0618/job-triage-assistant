@@ -1,2 +1,0 @@
-[console_scripts]
-job-triage-cli = app.cli.importer:cli

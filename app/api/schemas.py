@@ -1,0 +1,69 @@
+"""Pydantic request and response schemas for REST API endpoints."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+
+class JobCaptureRequest(BaseModel):
+    """Payload submitted by Chrome MV3 Extension or Batch CLI Importer."""
+
+    source: Literal["linkedin", "jobsdb", "indeed", "cli", "other"] = "other"
+    raw_url: str = Field(min_length=1, max_length=2048)
+    platform_job_id: str | None = Field(default=None, max_length=128)
+    company: str | None = Field(default=None, max_length=256)
+    title: str | None = Field(default=None, max_length=256)
+    cleaned_text: str = Field(min_length=20)
+    extraction_method: Literal["json_ld", "selector", "selection", "cli_batch"] = "selector"
+
+
+class JobCaptureResponse(BaseModel):
+    """Capture response indicating async queue acceptance or exact deduplication."""
+
+    job_id: int
+    eval_status: str
+    duplicate_status: Literal["new", "exact_duplicate", "possible_duplicate"]
+    is_possible_duplicate: bool = False
+    duplicate_of_job_id: int | None = None
+
+
+class JobTriageRequest(BaseModel):
+    """Orthogonal human triage update payload."""
+
+    triage_status: Literal["NEW", "SHORTLISTED", "DISMISSED", "APPLIED"]
+    cv_sha256: str | None = Field(default=None, min_length=64, max_length=64)
+    notes: str | None = Field(default=None, max_length=2000)
+
+
+class JobRetryResponse(BaseModel):
+    """Response for manual job re-evaluation trigger."""
+
+    job_id: int
+    eval_status: str
+
+
+class CVUploadResponse(BaseModel):
+    """Metadata returned after storing an immutable CV PDF blob."""
+
+    sha256: str
+    original_filename: str
+    size_bytes: int
+    duplicate: bool = False
+
+
+class JobListResponse(BaseModel):
+    """Paginated job listing response."""
+
+    items: list[dict[str, Any]]
+    total: int
+
+
+class HealthResponse(BaseModel):
+    """Service readiness payload."""
+
+    status: str
+    total_jobs: int
+    queue_depth: int
+    profile_sha256: str
