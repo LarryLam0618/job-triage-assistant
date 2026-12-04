@@ -48,6 +48,7 @@ async def test_100_jds_batch_replay_zero_unhandled_exceptions(tmp_path: Path) ->
                 parsed = JDEvalResult(
                     tier="Hard Reject",
                     rejection_reason="Requires 5+ years experience or fluent Mandarin.",
+                    rejection_evidence="Requires 5+ years Python/Go and fluent Mandarin.",
                     matched_skills=["Python"],
                     missing_keywords=["Kubernetes"],
                 )
@@ -125,6 +126,10 @@ async def test_100_jds_batch_replay_zero_unhandled_exceptions(tmp_path: Path) ->
             final_items = final_resp.json()["items"]
             assert len(final_items) == queued_count
             assert all(item["eval_status"] == "EVALUATED" for item in final_items)
+            rejects = [item for item in final_items if item["eval_tier"] == "Hard Reject"]
+            assert rejects, "fixture rejects should survive the evidence check"
+            assert all(item["eval_rejection_evidence"] for item in rejects)
+            assert not any(item["eval_rejection_unverified"] for item in final_items)
 
 
 async def test_ui_renders_and_enforces_csrf_without_leaking_api_key(tmp_path: Path) -> None:

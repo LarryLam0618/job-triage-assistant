@@ -26,8 +26,19 @@
   {% if job.evaluation.grounding_warning %}
     <p style="color:#fcd34d;"><strong>GROUNDING_WARNING:</strong> Model returned Strong Match with zero verified skills in base_profile.yaml; automatically downgraded to Stretch / Ambiguous.</p>
   {% endif %}
-  {% if job.evaluation.rejection_reason %}
+  {% if job.evaluation.rejection_unverified %}
+    <p style="color:#fcd34d;"><strong>UNVERIFIED_REJECT:</strong> The model suggested Hard Reject but its quote could not be found in the posting, so it was downgraded to Stretch / Ambiguous. Check the posting yourself.</p>
+    {% if job.evaluation.rejection_reason %}
+      <p class="muted"><strong>Model's reason (unverified):</strong> {{ job.evaluation.rejection_reason }}</p>
+    {% endif %}
+    {% if job.evaluation.rejection_evidence %}
+      <p class="muted"><strong>Model's quote (not found in posting):</strong> &ldquo;{{ job.evaluation.rejection_evidence }}&rdquo;</p>
+    {% endif %}
+  {% elif job.evaluation.rejection_reason %}
     <p style="color:#fca5a5;"><strong>Rejection Reason:</strong> {{ job.evaluation.rejection_reason }}</p>
+    {% if job.evaluation.rejection_evidence %}
+      <blockquote style="margin:0 0 1rem; padding-left:0.8rem; border-left:3px solid #fca5a5;"><strong>From the posting:</strong> &ldquo;{{ job.evaluation.rejection_evidence }}&rdquo;</blockquote>
+    {% endif %}
   {% endif %}
   <p><strong>Verified Matched Skills:</strong> {{ job.evaluation.matched_skills | join(", ") or "None" }}</p>
   {% if job.evaluation.filtered_out_skills %}

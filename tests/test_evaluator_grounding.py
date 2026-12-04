@@ -96,7 +96,7 @@ def test_apply_grounding_guard_normalizes_aliases_and_downgrades_empty_strong_ma
             )
         ],
     )
-    grounded = apply_grounding_guard(res, loaded)
+    grounded = apply_grounding_guard(res, loaded, jd_text="Python and PostgreSQL role.")
     assert grounded.tier == "Strong Match"
     assert grounded.matched_skills == ["Python", "PostgreSQL"]
     assert grounded.filtered_out_skills == ["Rust"]
@@ -107,11 +107,84 @@ def test_apply_grounding_guard_normalizes_aliases_and_downgrades_empty_strong_ma
         tier="Strong Match",
         matched_skills=["Rust", "Elixir"],
     )
-    downgraded = apply_grounding_guard(hallucinated, loaded)
+    downgraded = apply_grounding_guard(hallucinated, loaded, jd_text="Rust and Elixir role.")
     assert downgraded.tier == "Stretch / Ambiguous"
     assert downgraded.matched_skills == []
     assert downgraded.filtered_out_skills == ["Rust", "Elixir"]
     assert downgraded.grounding_warning is True
+
+
+HK_JD = (
+    "Backend Engineer (Python)\n\nRequirements:\n"
+    "\u2022 At least 5 years\u2019 experience   building\n distributed systems\n"
+    "\u2022 Fluent Mandarin is a MUST\n\u2022 Kubernetes is nice to have"
+)
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        "At least 5 years' experience building distributed systems",  # curly quote + wrapped line
+        "fluent mandarin is a must",  # case
+        '"Fluent Mandarin is a MUST."',  # surrounding quotes and full stop
+    ],
+)
+def test_hard_reject_with_verbatim_evidence_is_kept(evidence: str) -> None:
+    loaded = _load_sample_profile()
+    res = JDEvalResult(
+        tier="Hard Reject",
+        rejection_reason="Requires 5+ years and fluent Mandarin.",
+        rejection_evidence=evidence,
+        matched_skills=["Python"],
+    )
+    grounded = apply_grounding_guard(res, loaded, jd_text=HK_JD, title="Backend Engineer")
+    assert grounded.tier == "Hard Reject"
+    assert grounded.rejection_unverified is False
+    assert grounded.rejection_reason == "Requires 5+ years and fluent Mandarin."
+    assert grounded.rejection_evidence == evidence
+
+
+def test_hard_reject_evidence_can_come_from_title() -> None:
+    loaded = _load_sample_profile()
+    res = JDEvalResult(
+        tier="Hard Reject",
+        rejection_reason="Senior-level role.",
+        rejection_evidence="Principal Platform Engineer",
+    )
+    grounded = apply_grounding_guard(
+        res, loaded, jd_text="Own our platform roadmap.", title="Principal Platform Engineer"
+    )
+    assert grounded.tier == "Hard Reject"
+
+
+@pytest.mark.parametrize(
+    "evidence",
+    [
+        None,  # no quote at all
+        "",
+        "Requires 8+ years of Java experience",  # fabricated
+        "At least 5 years experience in distributed systems",  # paraphrased
+        "Mandarin",  # too short to be meaningful
+        "At least 5 years ... Fluent Mandarin",  # stitched with ellipsis
+    ],
+)
+def test_hard_reject_without_verbatim_evidence_is_downgraded(evidence: str | None) -> None:
+    loaded = _load_sample_profile()
+    res = JDEvalResult(
+        tier="Hard Reject",
+        rejection_reason="Requires 5+ years.",
+        rejection_evidence=evidence,
+    )
+    grounded = apply_grounding_guard(res, loaded, jd_text=HK_JD, title="Backend Engineer")
+    assert grounded.tier == "Stretch / Ambiguous"
+    assert grounded.rejection_unverified is True
+    # The model's reason is kept so the user can see what to double-check.
+    assert grounded.rejection_reason == "Requires 5+ years."
+
+
+def test_non_reject_tiers_drop_rejection_evidence() -> None:
+    res = JDEvalResult(tier="Strong Match", rejection_evidence="Fluent Mandarin is a MUST")
+    assert res.rejection_evidence is None
 
 
 async def test_gemini_evaluator_usage_quota_and_timeout(tmp_path: Path) -> None:

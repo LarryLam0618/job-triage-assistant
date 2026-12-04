@@ -16,6 +16,9 @@
       {% endif %}
       <span class="badge badge-neutral">{{ job.eval_status }}</span>
       <span class="badge badge-neutral">{{ job.triage_status }}</span>
+      {% if job.eval_rejection_unverified %}
+        <span class="badge badge-stretch">UNVERIFIED_REJECT</span>
+      {% endif %}
       {% if job.eval_grounding_warning %}
         <span class="badge badge-stretch">GROUNDING_WARNING</span>
       {% endif %}
@@ -25,8 +28,13 @@
     </div>
   </div>
 
-  {% if job.eval_rejection_reason %}
+  {% if job.eval_rejection_unverified %}
+    <p style="margin:0.45rem 0 0; color:#fcd34d; font-size:0.9rem;">Possible reject (no quote found in posting): {{ job.eval_rejection_reason }}</p>
+  {% elif job.eval_rejection_reason %}
     <p style="margin:0.45rem 0 0; color:#fca5a5; font-size:0.9rem;">Reject reason: {{ job.eval_rejection_reason }}</p>
+    {% if job.eval_rejection_evidence %}
+      <p class="muted" style="margin:0.2rem 0 0; font-size:0.85rem;">&ldquo;{{ job.eval_rejection_evidence }}&rdquo;</p>
+    {% endif %}
   {% endif %}
   {% if job.last_error %}
     <p style="margin:0.45rem 0 0; color:#fca5a5; font-size:0.85rem;">Last error: {{ job.last_error }}</p>

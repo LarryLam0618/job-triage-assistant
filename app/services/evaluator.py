@@ -7,6 +7,7 @@ import json
 import re
 import secrets
 import time
+import unicodedata
 from collections import deque
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -20,7 +21,8 @@ from app.config import LoadedProfile, Settings
 from app.db.repositories import JobRepository
 from app.services.worker import DeferredEvalError
 
-PROMPT_VERSION = "v1"
+PROMPT_VERSION = "v2"
+MIN_EVIDENCE_CHARS = 12
 DEFAULT_MAX_JD_CHARS = 14000
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 15.0
 
@@ -54,6 +56,7 @@ class JDEvalResult(BaseModel):
 
     tier: Literal["Strong Match", "Stretch / Ambiguous", "Hard Reject"]
     rejection_reason: str | None = None
+    rejection_evidence: str | None = None
     matched_skills: list[str] = Field(default_factory=list)
     missing_keywords: list[str] = Field(default_factory=list)
     bullet_point_suggestions: list[BulletSuggestion] = Field(default_factory=list)
@@ -65,8 +68,11 @@ class JDEvalResult(BaseModel):
             if not self.rejection_reason or not self.rejection_reason.strip():
                 raise ValueError("rejection_reason is required when tier is 'Hard Reject'")
             self.rejection_reason = self.rejection_reason.strip()
+            if self.rejection_evidence is not None:
+                self.rejection_evidence = self.rejection_evidence.strip() or None
         else:
             self.rejection_reason = None
+            self.rejection_evidence = None
         return self
 
 
@@ -76,11 +82,45 @@ class GroundedEval:
 
     tier: str
     rejection_reason: str | None
+    rejection_evidence: str | None
+    rejection_unverified: bool
     matched_skills: list[str]
     filtered_out_skills: list[str]
     missing_keywords: list[str]
     bullet_suggestions: list[dict[str, Any]]
     grounding_warning: bool
+
+
+_QUOTE_TRANSLATION = str.maketrans(
+    {
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+        "\u2013": "-",
+        "\u2014": "-",
+        "\u2212": "-",
+    }
+)
+_WHITESPACE_RE = re.compile(r"\s+")
+_EVIDENCE_EDGE_CHARS = " \t\r\n\"'`.,;:\u2026"
+
+
+def normalize_for_evidence(text: str) -> str:
+    """Normalize width, case, quotes, dashes, and whitespace for verbatim quote matching."""
+    normalized = unicodedata.normalize("NFKC", text).translate(_QUOTE_TRANSLATION)
+    return _WHITESPACE_RE.sub(" ", normalized).casefold().strip()
+
+
+def evidence_is_in_jd(evidence: str | None, jd_text: str, title: str | None = None) -> bool:
+    """Return True when the quoted evidence appears verbatim in the job title or JD text."""
+    if not evidence:
+        return False
+    needle = normalize_for_evidence(evidence).strip(_EVIDENCE_EDGE_CHARS)
+    if len(needle) < MIN_EVIDENCE_CHARS:
+        return False
+    haystack = normalize_for_evidence(f"{title or ''}\n{strip_nonce_tokens(jd_text)}")
+    return needle in haystack
 
 
 def truncate_jd(text: str, limit: int = DEFAULT_MAX_JD_CHARS) -> tuple[str, bool]:
@@ -127,7 +167,11 @@ def build_fenced_prompt(
         "- 'Stretch / Ambiguous': slight experience stretch or unclear wording worth a look.\n"
         "- 'Hard Reject': explicit disqualifier (e.g. 5+ yrs required, mandatory fluent "
         "Mandarin if not in languages, or completely unrelated stack) with a 1-sentence "
-        "rejection_reason.\n\n"
+        "rejection_reason AND rejection_evidence: one contiguous excerpt copied word for "
+        "word from the job title or posting (no paraphrasing, no ellipses, under 200 "
+        "characters) that states the disqualifier. If you cannot quote such a sentence, "
+        "use 'Stretch / Ambiguous' instead. Treat 'preferred', 'nice to have', or "
+        "'or equivalent' wording as a stretch, not a disqualifier.\n\n"
         "Rules:\n"
         "1. matched_skills MUST only contain skills from the candidate's profile skills list.\n"
         "2. missing_keywords MUST be literal technical terms present in the JD.\n"
@@ -144,8 +188,17 @@ def build_fenced_prompt(
 def apply_grounding_guard(
     result: JDEvalResult,
     loaded_profile: LoadedProfile,
+    *,
+    jd_text: str,
+    title: str | None = None,
 ) -> GroundedEval:
-    """Filter matched_skills against base_profile allowlist and downgrade empty Strong Matches."""
+    """Enforce grounding on skills and rejections.
+
+    matched_skills are filtered against the base_profile allowlist and an empty Strong
+    Match is downgraded. A Hard Reject must quote evidence that appears verbatim in the
+    job title or JD text; otherwise it is downgraded to Stretch / Ambiguous and flagged
+    rejection_unverified so the job is never silently hidden.
+    """
     verified: list[str] = []
     filtered_out: list[str] = []
     seen_verified: set[str] = set()
@@ -180,9 +233,20 @@ def apply_grounding_guard(
         tier = "Stretch / Ambiguous"
         grounding_warning = True
 
+    rejection_unverified = False
+    if tier == "Hard Reject" and not evidence_is_in_jd(result.rejection_evidence, jd_text, title):
+        tier = "Stretch / Ambiguous"
+        rejection_unverified = True
+
     return GroundedEval(
         tier=tier,
-        rejection_reason=result.rejection_reason if tier == "Hard Reject" else None,
+        rejection_reason=result.rejection_reason
+        if tier == "Hard Reject" or rejection_unverified
+        else None,
+        rejection_evidence=result.rejection_evidence
+        if tier == "Hard Reject" or rejection_unverified
+        else None,
+        rejection_unverified=rejection_unverified,
         matched_skills=verified,
         filtered_out_skills=filtered_out,
         missing_keywords=[kw.strip() for kw in result.missing_keywords if kw.strip()],
@@ -284,7 +348,12 @@ class GeminiEvaluator:
         )
         latency_ms = int((time.perf_counter() - started) * 1000)
         input_tokens, output_tokens = _extract_usage_tokens(raw_response)
-        grounded = apply_grounding_guard(parsed, self.loaded_profile)
+        grounded = apply_grounding_guard(
+            parsed,
+            self.loaded_profile,
+            jd_text=job["cleaned_jd_text"],
+            title=job.get("title"),
+        )
 
         return {
             "was_truncated": was_truncated,
@@ -294,6 +363,8 @@ class GeminiEvaluator:
             "model": self.settings.gemini_model,
             "tier": grounded.tier,
             "rejection_reason": grounded.rejection_reason,
+            "rejection_evidence": grounded.rejection_evidence,
+            "rejection_unverified": grounded.rejection_unverified,
             "matched_skills": grounded.matched_skills,
             "filtered_out_skills": grounded.filtered_out_skills,
             "missing_keywords": grounded.missing_keywords,

@@ -197,6 +197,8 @@ class JobRepository:
         input_tokens: int,
         output_tokens: int,
         latency_ms: int,
+        rejection_evidence: str | None = None,
+        rejection_unverified: bool = False,
     ) -> None:
         """Persist evaluation telemetry/results and mark job as EVALUATED."""
         now = utc_now_iso()
@@ -206,8 +208,9 @@ class JobRepository:
                 job_id, profile_sha256, prompt_version, provider, model,
                 tier, rejection_reason, matched_skills_json, filtered_out_skills_json,
                 missing_keywords_json, bullet_suggestions_json, grounding_warning,
-                input_tokens, output_tokens, latency_ms, evaluated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                input_tokens, output_tokens, latency_ms, evaluated_at,
+                rejection_evidence, rejection_unverified
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 job_id,
@@ -226,6 +229,8 @@ class JobRepository:
                 output_tokens,
                 latency_ms,
                 now,
+                rejection_evidence,
+                1 if rejection_unverified else 0,
             ),
         )
         await self.db.execute(
@@ -457,6 +462,8 @@ class JobRepository:
                 j.*,
                 e.tier AS eval_tier,
                 e.rejection_reason AS eval_rejection_reason,
+                e.rejection_evidence AS eval_rejection_evidence,
+                e.rejection_unverified AS eval_rejection_unverified,
                 e.grounding_warning AS eval_grounding_warning,
                 e.profile_sha256 AS eval_profile_sha256,
                 e.latency_ms AS eval_latency_ms,
@@ -503,6 +510,8 @@ class JobRepository:
                 "model": raw_eval["model"],
                 "tier": raw_eval["tier"],
                 "rejection_reason": raw_eval["rejection_reason"],
+                "rejection_evidence": raw_eval["rejection_evidence"],
+                "rejection_unverified": bool(raw_eval["rejection_unverified"]),
                 "matched_skills": json.loads(raw_eval["matched_skills_json"]),
                 "filtered_out_skills": json.loads(raw_eval["filtered_out_skills_json"]),
                 "missing_keywords": json.loads(raw_eval["missing_keywords_json"]),
@@ -555,6 +564,7 @@ class JobRepository:
         row["was_truncated"] = bool(row["was_truncated"])
         row["is_possible_duplicate"] = bool(row["is_possible_duplicate"])
         row["eval_grounding_warning"] = bool(row.get("eval_grounding_warning") or 0)
+        row["eval_rejection_unverified"] = bool(row.get("eval_rejection_unverified") or 0)
         row["eval_matched_skills"] = (
             json.loads(row.pop("eval_matched_skills_json"))
             if row.get("eval_matched_skills_json")

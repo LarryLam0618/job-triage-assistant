@@ -321,3 +321,46 @@ async def test_retry_route_returns_404_for_missing_job(tmp_path: Path) -> None:
         ) as client:
             resp = await client.post("/api/jobs/9999/retry", headers={"X-API-Key": API_KEY})
             assert resp.status_code == 404
+
+
+async def test_unverified_reject_is_stored_and_rendered(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    app = create_app(settings=settings, eval_handler=_stub_eval_success)
+    async with app.router.lifespan_context(app):
+        repo = app.state.repo
+        job_id = await repo.insert_captured_job(
+            source="other",
+            platform_job_id=None,
+            canonical_url="https://ex.com/unverified",
+            raw_url="https://ex.com/unverified",
+            company="Quote Ltd",
+            title="Backend Engineer",
+            cleaned_jd_text="Python role. 3+ years preferred.",
+            jd_sha256="unverified-hash",
+            extraction_method="cli_batch",
+            is_possible_duplicate=False,
+            duplicate_of_job_id=None,
+        )
+        payload = await _stub_eval_success({})
+        payload.update(
+            tier="Stretch / Ambiguous",
+            rejection_reason="Requires 5+ years.",
+            rejection_evidence="Requires 5+ years of Python",
+            rejection_unverified=True,
+        )
+        await repo.save_evaluation_success(job_id=job_id, **payload)
+
+        detail = await repo.get_job_detail(job_id)
+        assert detail["evaluation"]["rejection_unverified"] is True
+        assert detail["evaluation"]["rejection_evidence"] == "Requires 5+ years of Python"
+        items, _ = await repo.list_jobs()
+        row = next(item for item in items if item["id"] == job_id)
+        assert row["eval_rejection_unverified"] is True
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8000") as c:
+            inbox = await c.get("/")
+            page = await c.get(f"/ui/jobs/{job_id}")
+        assert "UNVERIFIED_REJECT" in inbox.text
+        assert "UNVERIFIED_REJECT" in page.text
+        assert "not found in posting" in page.text
