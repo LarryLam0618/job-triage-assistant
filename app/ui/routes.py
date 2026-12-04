@@ -13,6 +13,7 @@ from fastapi.templating import Jinja2Templates
 
 from app.api.auth import verify_ui_csrf
 from app.db.repositories import JobConflictError, JobRepository, ResourceNotFoundError
+from app.services.accuracy import TIERS, compute_accuracy_report
 from app.services.cv_store import CVTooLargeError, InvalidCVError, store_cv_pdf
 from app.services.evaluator import truncate_jd
 from app.services.outcomes import (
@@ -121,6 +122,7 @@ async def job_detail_page(
             "evaluated_text": evaluated_text,
             "cvs": cvs,
             "outcome_stages": OUTCOME_STAGES,
+            "tiers": TIERS,
             "today": date.today().isoformat(),
         },
     )
@@ -165,6 +167,73 @@ async def ui_delete_application_event(
     except ResourceNotFoundError as exc:
         raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return _refresh_or_redirect(request, f"/ui/jobs/{job_id}")
+
+
+@router.get("/ui/labels", response_class=HTMLResponse)
+async def label_queue_page(
+    request: Request, repo: RepoDep, after: int = Query(default=0, ge=0)
+) -> HTMLResponse:
+    """Blind labeling: show the next unlabeled posting without the AI verdict."""
+    job, remaining = await repo.next_unlabeled_job(after)
+    return templates.TemplateResponse(
+        request,
+        "label_queue.html",
+        {**_base_context(request), "job": job, "remaining": remaining, "tiers": TIERS},
+    )
+
+
+@router.post("/ui/jobs/{job_id}/label", dependencies=[Depends(verify_ui_csrf)])
+async def ui_save_label(
+    job_id: int,
+    request: Request,
+    repo: RepoDep,
+    tier: Annotated[str, Form(...)],
+    blind: Annotated[str, Form()] = "0",
+    notes: Annotated[str | None, Form()] = None,
+) -> Response:
+    """Save your label; blind labels continue to the next job in the queue."""
+    if tier not in TIERS:
+        raise HTTPException(
+            status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Unknown tier"
+        )
+    is_blind = blind == "1"
+    try:
+        await repo.upsert_human_label(
+            job_id, tier=tier, blind=is_blind, notes=(notes or "").strip()[:1000] or None
+        )
+    except ResourceNotFoundError as exc:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except JobConflictError as exc:
+        raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    if is_blind:
+        next_url = f"/ui/labels?after={job_id}"
+        if request.headers.get("HX-Request") == "true":
+            return Response(
+                status_code=http_status.HTTP_204_NO_CONTENT, headers={"HX-Redirect": next_url}
+            )
+        return RedirectResponse(url=next_url, status_code=http_status.HTTP_303_SEE_OTHER)
+    return _refresh_or_redirect(request, f"/ui/jobs/{job_id}")
+
+
+@router.post("/ui/jobs/{job_id}/label/delete", dependencies=[Depends(verify_ui_csrf)])
+async def ui_delete_label(job_id: int, request: Request, repo: RepoDep) -> Response:
+    """Clear your label for a job."""
+    try:
+        await repo.delete_human_label(job_id)
+    except ResourceNotFoundError as exc:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return _refresh_or_redirect(request, f"/ui/jobs/{job_id}")
+
+
+@router.get("/ui/accuracy", response_class=HTMLResponse)
+async def accuracy_page(
+    request: Request, repo: RepoDep, blind_only: bool = Query(default=True)
+) -> HTMLResponse:
+    """Render agreement between your labels and the evaluator."""
+    report = compute_accuracy_report(await repo.list_label_comparison_rows(), blind_only=blind_only)
+    return templates.TemplateResponse(
+        request, "accuracy.html", {**_base_context(request), "report": report}
+    )
 
 
 @router.get("/ui/skills", response_class=HTMLResponse)

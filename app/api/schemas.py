@@ -78,3 +78,11 @@ class ApplicationEventRequest(BaseModel):
     ]
     occurred_on: date | None = None
     notes: str | None = Field(default=None, max_length=1000)
+
+
+class HumanLabelRequest(BaseModel):
+    """Your own tier judgment for an evaluated job."""
+
+    tier: Literal["Strong Match", "Stretch / Ambiguous", "Hard Reject"]
+    blind: bool = False
+    notes: str | None = Field(default=None, max_length=1000)

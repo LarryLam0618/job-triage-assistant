@@ -21,11 +21,11 @@ async def test_open_db_and_initial_migration(tmp_path: Path) -> None:
     db = await open_db(db_path)
     try:
         version = await run_migrations(db, db_path, DEFAULT_MIGRATIONS_DIR, backup_dir)
-        assert version == 3
+        assert version == 4
 
         # Re-running is idempotent and does not create unnecessary backups.
         version_again = await run_migrations(db, db_path, DEFAULT_MIGRATIONS_DIR, backup_dir)
-        assert version_again == 3
+        assert version_again == 4
         assert not backup_dir.exists()
 
         mode_row = await (await db.execute("PRAGMA journal_mode;")).fetchone()

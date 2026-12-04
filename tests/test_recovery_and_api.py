@@ -509,3 +509,110 @@ async def test_skill_gaps_api_and_page(tmp_path: Path) -> None:
             assert page.status_code == 200
             assert "Kubernetes" in page.text and "Only 3 jobs so far" in page.text
             assert 'href="/ui/skills"' in page.text  # nav link
+
+
+async def test_blind_label_queue_and_accuracy(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    app = create_app(settings=settings, eval_handler=None)
+    async with app.router.lifespan_context(app):
+        repo = app.state.repo
+        job_ids = []
+        for n, ai_tier in enumerate(["Strong Match", "Hard Reject", "Stretch / Ambiguous"], 1):
+            job_id = await repo.insert_captured_job(
+                source="jobsdb",
+                platform_job_id=f"l{n}",
+                canonical_url=f"https://hk.jobsdb.com/job/l{n}",
+                raw_url=f"https://hk.jobsdb.com/job/l{n}",
+                company="Label Ltd",
+                title=f"Engineer {n}",
+                cleaned_jd_text=f"Posting number {n}: Python backend role.",
+                jd_sha256=f"label-{n}",
+                extraction_method="cli_batch",
+                is_possible_duplicate=False,
+                duplicate_of_job_id=None,
+            )
+            await repo.mark_evaluating(job_id)
+            payload = await _stub_eval_success({})
+            payload.update(tier=ai_tier, rejection_reason="x" if ai_tier == "Hard Reject" else None)
+            await repo.save_evaluation_success(job_id=job_id, **payload)
+            job_ids.append(job_id)
+        unevaluated = await repo.insert_captured_job(
+            source="jobsdb",
+            platform_job_id="l9",
+            canonical_url="https://hk.jobsdb.com/job/l9",
+            raw_url="https://hk.jobsdb.com/job/l9",
+            company="Label Ltd",
+            title="Not evaluated",
+            cleaned_jd_text="Waiting for evaluation.",
+            jd_sha256="label-9",
+            extraction_method="cli_batch",
+            is_possible_duplicate=False,
+            duplicate_of_job_id=None,
+        )
+        first, second, third = job_ids
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8000") as c:
+            queue = await c.get("/ui/labels")
+            assert "Posting number 1" in queue.text
+            assert "3 evaluated jobs not labeled yet" in queue.text
+            # The AI verdict must not leak into the blind queue.
+            body = queue.text.split("<main>", 1)[1]
+            for verdict in (
+                "badge-strong",
+                "badge-stretch",
+                "badge-reject",
+                "Matched:",
+                "Reject reason",
+            ):
+                assert verdict not in body
+
+            ui_headers = {"X-CSRF-Token": app.state.ui_csrf_token, "HX-Request": "true"}
+            saved = await c.post(
+                f"/ui/jobs/{first}/label",
+                data={"tier": "Strong Match", "blind": "1"},
+                headers=ui_headers,
+            )
+            assert saved.status_code == 204
+            assert saved.headers["HX-Redirect"] == f"/ui/labels?after={first}"
+            nxt = await c.get(saved.headers["HX-Redirect"])
+            assert "Posting number 2" in nxt.text
+
+            api_headers = {"X-API-Key": API_KEY}
+            put = await c.put(
+                f"/api/jobs/{second}/label",
+                json={"tier": "Stretch / Ambiguous", "blind": True, "notes": "3 yrs is soft"},
+                headers=api_headers,
+            )
+            assert put.status_code == 200
+            assert (
+                await c.put(
+                    f"/api/jobs/{unevaluated}/label",
+                    json={"tier": "Strong Match"},
+                    headers=api_headers,
+                )
+            ).status_code == 409
+            # Label from the detail page counts as non-blind.
+            await c.post(
+                f"/ui/jobs/{third}/label", data={"tier": "Hard Reject"}, headers=ui_headers
+            )
+
+            acc = (await c.get("/api/accuracy")).json()
+            assert acc["labels"] == 2 and acc["all_labels"] == 3
+            assert acc["false_reject"]["count"] == 1  # job 2: you'd look, AI hid it
+            assert acc["agreement"]["count"] == 1
+            assert (await c.get("/api/accuracy?blind_only=false")).json()["labels"] == 3
+
+            page = await c.get("/ui/accuracy")
+            assert "Wrongly hidden" in page.text and "wrongly hidden</span>" in page.text
+            assert "3 yrs is soft" in page.text
+            detail = await c.get(f"/ui/jobs/{third}")
+            assert "seen AI verdict" in detail.text and "disagrees with AI" in detail.text
+
+            done = await c.get(f"/ui/labels?after={second}")
+            assert "Nothing left to label" in done.text
+
+            assert (
+                await c.delete(f"/api/jobs/{second}/label", headers=api_headers)
+            ).status_code == 204
+            assert (await repo.get_human_label(second)) is None

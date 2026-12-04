@@ -487,6 +487,102 @@ class JobRepository:
             rows.append(item)
         return rows
 
+    async def upsert_human_label(
+        self, job_id: int, *, tier: str, blind: bool, notes: str | None = None
+    ) -> dict[str, Any]:
+        """Save your own tier judgment for an evaluated job (replaces any earlier label)."""
+        cur = await self.db.execute("SELECT eval_status FROM jobs WHERE id = ?", (job_id,))
+        row = await cur.fetchone()
+        if row is None:
+            raise ResourceNotFoundError(f"Job {job_id} not found")
+        if row["eval_status"] != "EVALUATED":
+            raise JobConflictError(f"Job {job_id} has no evaluation to compare against yet")
+        await self.db.execute(
+            """
+            INSERT INTO human_labels (job_id, tier, blind, notes, labeled_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(job_id) DO UPDATE SET
+                tier = excluded.tier,
+                blind = excluded.blind,
+                notes = excluded.notes,
+                labeled_at = excluded.labeled_at
+            """,
+            (job_id, tier, 1 if blind else 0, notes, utc_now_iso()),
+        )
+        await self.db.commit()
+        label = await self.get_human_label(job_id)
+        assert label is not None
+        return label
+
+    async def get_human_label(self, job_id: int) -> dict[str, Any] | None:
+        """Fetch your label for one job."""
+        cur = await self.db.execute("SELECT * FROM human_labels WHERE job_id = ?", (job_id,))
+        row = await cur.fetchone()
+        if row is None:
+            return None
+        label = dict(row)
+        label["blind"] = bool(label["blind"])
+        return label
+
+    async def delete_human_label(self, job_id: int) -> None:
+        """Remove your label for one job."""
+        cursor = await self.db.execute("DELETE FROM human_labels WHERE job_id = ?", (job_id,))
+        await self.db.commit()
+        if cursor.rowcount != 1:
+            raise ResourceNotFoundError(f"No label for job {job_id}")
+
+    async def next_unlabeled_job(self, after_id: int = 0) -> tuple[dict[str, Any] | None, int]:
+        """Next evaluated, unlabeled job after after_id (wrapping), plus how many remain."""
+        base = """
+            FROM jobs j
+            WHERE j.eval_status = 'EVALUATED'
+              AND NOT EXISTS (SELECT 1 FROM human_labels h WHERE h.job_id = j.id)
+        """
+        count_cur = await self.db.execute(f"SELECT COUNT(*) AS cnt {base}")
+        remaining = int((await count_cur.fetchone())["cnt"])
+        for clause, params in (("AND j.id > ?", (after_id,)), ("", ())):
+            cur = await self.db.execute(
+                f"""
+                SELECT j.id, j.title, j.company, j.source, j.canonical_url,
+                       j.cleaned_jd_text, j.was_truncated
+                {base} {clause}
+                ORDER BY j.id ASC
+                LIMIT 1
+                """,
+                params,
+            )
+            row = await cur.fetchone()
+            if row is not None:
+                return dict(row), remaining
+        return None, remaining
+
+    async def list_label_comparison_rows(self) -> list[dict[str, Any]]:
+        """Your labels joined with each job's latest evaluation."""
+        cur = await self.db.execute(
+            """
+            SELECT h.job_id, h.tier AS human_tier, h.blind, h.notes, h.labeled_at,
+                   j.title, j.company,
+                   e.tier AS ai_tier, e.rejection_unverified, e.rejection_reason,
+                   e.prompt_version, e.model
+            FROM human_labels h
+            JOIN jobs j ON j.id = h.job_id
+            JOIN evaluations e ON e.id = (
+                SELECT e2.id FROM evaluations e2
+                WHERE e2.job_id = h.job_id
+                ORDER BY e2.id DESC
+                LIMIT 1
+            )
+            ORDER BY h.labeled_at ASC, h.job_id ASC
+            """
+        )
+        rows = []
+        for row in await cur.fetchall():
+            item = dict(row)
+            item["blind"] = bool(item["blind"])
+            item["rejection_unverified"] = bool(item["rejection_unverified"])
+            rows.append(item)
+        return rows
+
     async def upsert_cv_blob(
         self,
         *,
@@ -665,6 +761,7 @@ class JobRepository:
 
         return {
             **job,
+            "human_label": await self.get_human_label(job_id),
             "evaluation": evaluation,
             "is_stale_profile": is_stale_profile,
             "application": application,

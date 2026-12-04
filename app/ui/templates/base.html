@@ -39,6 +39,8 @@
     .timeline li { display: flex; gap: 0.6rem; align-items: baseline; padding: 0.3rem 0; border-bottom: 1px dashed var(--border); }
     .bar { height: 0.55rem; border-radius: 3px; background: var(--accent); min-width: 2px; }
     .bar-track { background: #0b1120; border-radius: 3px; width: 100%; }
+    .tier-btns { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+    .tier-btns .btn { font-size: 1rem; padding: 0.6rem 1.1rem; }
     pre { background: #0b1120; padding: 0.8rem; border-radius: 6px; overflow-x: auto; white-space: pre-wrap; font-size: 0.84rem; }
   </style>
 </head>
@@ -46,6 +48,8 @@
   <header>
     <div>
       <a href="/">Job Triage Assistant</a>
+      <a href="/ui/labels">Label</a>
+      <a href="/ui/accuracy">Accuracy</a>
       <a href="/ui/skills">Skill Gaps</a>
       <a href="/ui/outcomes">Outcomes</a>
       <a href="/ui/cvs">CV Snapshots</a>

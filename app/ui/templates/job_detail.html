@@ -61,6 +61,28 @@
 </div>
 {% endif %}
 
+{% if job.eval_status == "EVALUATED" %}
+<div class="card">
+  <h3 style="margin-top:0;">Your judgment</h3>
+  {% if job.human_label %}
+    <p style="margin-top:0;">You labeled this <strong>{{ job.human_label.tier }}</strong>
+      {% if job.human_label.blind %}<span class="badge badge-neutral">blind</span>{% else %}<span class="badge badge-stretch">seen AI verdict</span>{% endif %}
+      {% if job.evaluation and job.human_label.tier != job.evaluation.tier %}<span class="badge badge-reject">disagrees with AI</span>{% endif %}
+    </p>
+  {% else %}
+    <p class="muted" style="margin-top:0;">For an unbiased accuracy score, label jobs in the <a href="/ui/labels" style="color:var(--accent);">blind label queue</a> before opening them here. Labels set on this page are marked as having seen the AI verdict.</p>
+  {% endif %}
+  <div class="row-actions">
+    {% for tier in tiers %}
+      <button class="btn{% if job.human_label and job.human_label.tier == tier %} btn-primary{% endif %}" hx-post="/ui/jobs/{{ job.id }}/label" hx-vals='{"tier": "{{ tier }}", "blind": "0"}'>{{ tier }}</button>
+    {% endfor %}
+    {% if job.human_label %}
+      <button class="btn" hx-post="/ui/jobs/{{ job.id }}/label/delete" hx-confirm="Clear your label?">Clear label</button>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+
 <div class="card">
   <h3 style="margin-top:0;">Application Provenance</h3>
   {% if job.application %}

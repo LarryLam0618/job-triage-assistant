@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block content %}
+<div style="display:flex; justify-content:space-between; align-items:baseline; flex-wrap:wrap; gap:0.6rem;">
+  <h2 style="margin-top:0;">Blind label queue</h2>
+  <span class="muted">{{ remaining }} evaluated job{{ "" if remaining == 1 else "s" }} not labeled yet &middot; <a href="/ui/accuracy" style="color:var(--accent);">See accuracy</a></span>
+</div>
+
+{% if not job %}
+  <div class="card muted">Nothing left to label. Every evaluated job has your judgment. New captures appear here once they are evaluated.</div>
+{% else %}
+<p class="muted">Read the posting and decide as you normally would. The AI verdict is hidden here so it cannot sway you; your answer is compared with it on the Accuracy page.</p>
+
+<div class="card">
+  <h3 style="margin:0;">{{ job.title or "(Untitled Role)" }}</h3>
+  <p class="muted" style="margin:0.2rem 0 0.8rem;">{{ job.company or "Unknown Company" }} | {{ job.source }} | <a href="{{ job.canonical_url }}" target="_blank" rel="noopener" style="color:var(--accent);">Original posting</a></p>
+
+  <form hx-post="/ui/jobs/{{ job.id }}/label" style="margin-bottom:0.8rem;">
+    <input type="hidden" name="blind" value="1" />
+    <div class="tier-btns">
+      <button class="btn" type="submit" name="tier" value="Strong Match">Strong Match: apply</button>
+      <button class="btn" type="submit" name="tier" value="Stretch / Ambiguous">Stretch: worth a look</button>
+      <button class="btn" type="submit" name="tier" value="Hard Reject">Hard Reject: skip</button>
+      <a class="btn" href="/ui/labels?after={{ job.id }}" style="text-decoration:none;">Skip for now</a>
+    </div>
+    <input type="text" name="notes" maxlength="1000" placeholder="Optional: why (e.g. needs 5+ years)" style="margin-top:0.6rem; width:100%;" />
+  </form>
+
+  <pre style="max-height:60vh; overflow-y:auto;">{{ job.cleaned_jd_text }}</pre>
+</div>
+{% endif %}
+{% endblock %}

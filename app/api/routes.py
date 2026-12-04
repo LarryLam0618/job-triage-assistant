@@ -16,6 +16,7 @@ from app.api.schemas import (
     ApplicationEventRequest,
     CVUploadResponse,
     HealthResponse,
+    HumanLabelRequest,
     JobCaptureRequest,
     JobCaptureResponse,
     JobListResponse,
@@ -23,6 +24,7 @@ from app.api.schemas import (
     JobTriageRequest,
 )
 from app.db.repositories import JobConflictError, JobRepository, ResourceNotFoundError
+from app.services.accuracy import compute_accuracy_report, report_to_json
 from app.services.cv_store import CVTooLargeError, InvalidCVError, store_cv_pdf
 from app.services.dedup import canonicalize_url, clean_and_hash_jd, detect_fuzzy_duplicate
 from app.services.outcomes import (
@@ -221,6 +223,40 @@ async def get_outcomes(repo: RepoDep) -> dict:
             for a in report["awaiting_reply"]
         ],
     }
+
+
+@router.put("/api/jobs/{job_id}/label", dependencies=[Depends(require_api_key)])
+async def put_human_label(job_id: int, payload: HumanLabelRequest, repo: RepoDep) -> dict:
+    """Save your own tier judgment for an evaluated job."""
+    try:
+        return await repo.upsert_human_label(
+            job_id, tier=payload.tier, blind=payload.blind, notes=payload.notes
+        )
+    except ResourceNotFoundError as exc:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except JobConflictError as exc:
+        raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
+@router.delete(
+    "/api/jobs/{job_id}/label",
+    status_code=http_status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_api_key)],
+)
+async def delete_human_label(job_id: int, repo: RepoDep) -> Response:
+    """Remove your label for a job."""
+    try:
+        await repo.delete_human_label(job_id)
+    except ResourceNotFoundError as exc:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return Response(status_code=http_status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/api/accuracy")
+async def get_accuracy(repo: RepoDep, blind_only: bool = Query(default=True)) -> dict:
+    """How often the evaluator's tier matches your own labels."""
+    report = compute_accuracy_report(await repo.list_label_comparison_rows(), blind_only=blind_only)
+    return report_to_json(report)
 
 
 @router.get("/api/skills/gaps")

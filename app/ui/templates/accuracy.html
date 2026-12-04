@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block content %}
+{% macro pct(p) %}{% if p.rate is none %}&ndash;{% else %}{{ "%.0f"|format(p.rate * 100) }}%{% endif %}{% endmacro %}
+{% macro ci(p) %}{% if p.interval %}95% range {{ "%.0f"|format(p.interval[0] * 100) }}&ndash;{{ "%.0f"|format(p.interval[1] * 100) }}%{% endif %}{% endmacro %}
+<div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.8rem; margin-bottom:0.6rem;">
+  <h2 style="margin:0;">Evaluator Accuracy</h2>
+  <div class="tabs" style="margin-bottom:0;">
+    <a class="tab {% if report.blind_only %}active{% endif %}" href="/ui/accuracy?blind_only=true">Blind labels ({{ report.blind_labels }})</a>
+    <a class="tab {% if not report.blind_only %}active{% endif %}" href="/ui/accuracy?blind_only=false">All labels ({{ report.all_labels }})</a>
+  </div>
+</div>
+
+{% if report.labels == 0 %}
+  <div class="card muted">No {{ "blind " if report.blind_only else "" }}labels yet. Open the <a href="/ui/labels" style="color:var(--accent);">label queue</a>, judge each posting yourself, and the comparison appears here.</div>
+{% else %}
+{% if not report.enough_data %}
+  <div class="card" style="border-color:var(--warn);"><span style="color:#fcd34d;">{{ report.labels }} label{{ "" if report.labels == 1 else "s" }} so far.</span> <span class="muted">Aim for at least {{ report.min_labels }} before trusting these numbers; the 95% ranges show how much they could still move.</span></div>
+{% endif %}
+{% if not report.blind_only %}
+  <p class="muted">Includes labels you gave after seeing the AI verdict, which tends to inflate agreement.</p>
+{% endif %}
+
+<div class="stats">
+  <div class="card stat"><div class="muted">Agrees with you</div><div class="value">{{ pct(report.agreement) }}</div><div class="muted">{{ report.agreement.count }} of {{ report.agreement.total }} &middot; {{ ci(report.agreement) }}</div></div>
+  <div class="card stat"><div class="muted">Wrongly hidden</div><div class="value" style="color:#fca5a5;">{{ pct(report.false_reject) }}</div><div class="muted">{{ report.false_reject.count }} of {{ report.false_reject.total }} jobs you'd look at &middot; {{ ci(report.false_reject) }}</div></div>
+  <div class="card stat"><div class="muted">Rejects it missed</div><div class="value">{{ pct(report.missed_reject) }}</div><div class="muted">{{ report.missed_reject.count }} of {{ report.missed_reject.total }} jobs you'd skip</div></div>
+  <div class="card stat"><div class="muted">Cohen's kappa</div><div class="value">{% if report.kappa is none %}&ndash;{% else %}{{ "%.2f"|format(report.kappa) }}{% endif %}</div><div class="muted">agreement beyond chance (1 = perfect, 0 = chance)</div></div>
+</div>
+
+<p class="muted"><strong>Wrongly hidden</strong> is the number that matters most: a job you would have looked at that the tool marks Hard Reject. <strong>Rejects it missed</strong> only costs reading time.</p>
+
+<div class="card">
+  <h3 style="margin-top:0;">Your label vs AI tier</h3>
+  <table>
+    <thead><tr><th>You \ AI</th>{% for t in report.tiers %}<th class="num">{{ t }}</th>{% endfor %}</tr></thead>
+    <tbody>
+      {% for human in report.tiers %}
+      <tr>
+        <td><strong>{{ human }}</strong></td>
+        {% for ai in report.tiers %}
+          {% set n = report.confusion[human][ai] %}
+          <td class="num" style="{% if human == ai %}color:#86efac;{% elif ai == 'Hard Reject' and n %}color:#fca5a5; font-weight:700;{% elif n == 0 %}color:var(--muted);{% endif %}">{{ n }}</td>
+        {% endfor %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h3 style="margin-top:0;">Does the Hard Reject evidence check help?</h3>
+  <p style="margin-top:0;">Wrongly hidden without the check: <strong>{{ pct(report.false_reject_without_guard) }}</strong> ({{ report.false_reject_without_guard.count }} of {{ report.false_reject_without_guard.total }}) &rarr; with it: <strong>{{ pct(report.false_reject) }}</strong> ({{ report.false_reject.count }} of {{ report.false_reject.total }}).</p>
+  <p class="muted" style="margin-bottom:0;">{{ report.guard.downgraded }} unquoted Hard Reject{{ "" if report.guard.downgraded == 1 else "s" }} were shown as Stretch: {{ report.guard.saved }} were jobs you'd look at (kept visible), {{ report.guard.extra_reading }} you'd have skipped anyway (extra reading).</p>
+</div>
+
+{% if report.by_prompt|length > 1 %}
+<div class="card">
+  <h3 style="margin-top:0;">By prompt version and model</h3>
+  <table>
+    <thead><tr><th>Prompt / model</th><th class="num">Labels</th><th class="num">Agrees</th><th class="num">Wrongly hidden</th><th class="num">Kappa</th></tr></thead>
+    <tbody>
+      {% for row in report.by_prompt %}
+      <tr class="{% if row.labels < report.min_labels %}thin{% endif %}">
+        <td>{{ row.label }}</td><td class="num">{{ row.labels }}</td>
+        <td class="num">{{ pct(row.agreement) }}</td>
+        <td class="num">{{ row.false_reject.count }} / {{ row.false_reject.total }}</td>
+        <td class="num">{% if row.kappa is none %}&ndash;{% else %}{{ "%.2f"|format(row.kappa) }}{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+<div class="card">
+  <h3 style="margin-top:0;">Disagreements ({{ report.disagreements|length }})</h3>
+  {% if report.disagreements %}
+  <table>
+    <thead><tr><th>Job</th><th>You</th><th>AI</th><th>Your note</th></tr></thead>
+    <tbody>
+      {% for row in report.disagreements %}
+      <tr>
+        <td><a href="/ui/jobs/{{ row.job_id }}" style="color:var(--accent);">#{{ row.job_id }} {{ row.title or "(Untitled Role)" }}</a> <span class="muted">{{ row.company or "" }}</span></td>
+        <td>{{ row.human_tier }}</td>
+        <td>{{ row.ai_tier }}{% if row.rejection_unverified %} <span class="badge badge-stretch">UNVERIFIED_REJECT</span>{% endif %}{% if row.ai_tier == "Hard Reject" and row.human_tier != "Hard Reject" %} <span class="badge badge-reject">wrongly hidden</span>{% endif %}</td>
+        <td class="muted">{{ row.notes or "" }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">None.</p>
+  {% endif %}
+</div>
+{% endif %}
+{% endblock %}
