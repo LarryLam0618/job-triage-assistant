@@ -15,6 +15,7 @@ from app.api.routes import router as api_router
 from app.config import Settings, load_base_profile
 from app.db.database import DEFAULT_MIGRATIONS_DIR, open_db, run_migrations
 from app.db.repositories import JobRepository
+from app.services.evaluator import GeminiEvaluator
 from app.services.worker import EvalHandler, EvalWorker
 
 logging.basicConfig(
@@ -50,7 +51,16 @@ def create_app(
         )
 
         repo = JobRepository(db)
-        worker = EvalWorker(repo=repo, eval_handler=eval_handler)
+        active_eval_handler = eval_handler
+        if active_eval_handler is None:
+            evaluator = GeminiEvaluator(
+                settings=active_settings,
+                loaded_profile=loaded_profile,
+                repo=repo,
+            )
+            active_eval_handler = evaluator.evaluate_job
+
+        worker = EvalWorker(repo=repo, eval_handler=active_eval_handler)
         await worker.recover_and_enqueue_on_startup()
         worker.start()
 
