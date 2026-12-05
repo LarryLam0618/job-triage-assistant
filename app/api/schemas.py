@@ -86,3 +86,24 @@ class HumanLabelRequest(BaseModel):
     tier: Literal["Strong Match", "Stretch / Ambiguous", "Hard Reject"]
     blind: bool = False
     notes: str | None = Field(default=None, max_length=1000)
+
+
+class AnswerRequest(BaseModel):
+    """One reusable answer for application-form screening questions."""
+
+    label: str = Field(min_length=1, max_length=200)
+    answer: str = Field(max_length=4000)
+    sort_order: int = Field(default=100, ge=0, le=10000)
+
+
+class CoverLetterRequest(BaseModel):
+    """User-edited cover letter; null restores the generated draft."""
+
+    text: str | None = Field(default=None, max_length=8000)
+
+
+class MarkAppliedRequest(BaseModel):
+    """Record that the user submitted the application themselves."""
+
+    cv_sha256: str | None = Field(default=None, min_length=64, max_length=64)
+    notes: str | None = Field(default=None, max_length=2000)

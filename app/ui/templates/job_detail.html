@@ -27,6 +27,13 @@
 </div>
 {% endif %}
 
+{% if job.extraction_method != "email_alert" and not (job.evaluation and job.evaluation.tier == "Hard Reject") %}
+<div class="card" style="border-color:var(--accent); display:flex; gap:0.8rem; align-items:center; flex-wrap:wrap;">
+  <a class="btn btn-primary" href="/ui/jobs/{{ job.id }}/pack" style="text-decoration:none;">Prepare application</a>
+  <span class="muted">CV bullet suggestions grounded in your profile, a cover letter draft, and your saved answers, ready to copy.</span>
+</div>
+{% endif %}
+
 {% if job.evaluation %}
 <div class="card">
   <h3 style="margin-top:0;">Evaluation: {{ job.evaluation.tier }}</h3>

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date
 from pathlib import Path
 from typing import Annotated
@@ -12,7 +13,9 @@ from fastapi.responses import FileResponse
 
 from app.api.auth import require_api_key
 from app.api.schemas import (
+    AnswerRequest,
     ApplicationEventRequest,
+    CoverLetterRequest,
     CVUploadResponse,
     HealthResponse,
     HumanLabelRequest,
@@ -21,12 +24,15 @@ from app.api.schemas import (
     JobListResponse,
     JobRetryResponse,
     JobTriageRequest,
+    MarkAppliedRequest,
 )
 from app.db.repositories import JobConflictError, JobRepository, ResourceNotFoundError
+from app.services import application_pack as pack_service
 from app.services import capture as capture_service
 from app.services.accuracy import compute_accuracy_report, report_to_json
 from app.services.alert_ingest import UploadRejectedError, ingest_raw_emails, read_eml_uploads
 from app.services.cv_store import CVTooLargeError, InvalidCVError, store_cv_pdf
+from app.services.dedup import canonicalize_url
 from app.services.outcomes import (
     InvalidEventDateError,
     compute_outcome_report,
@@ -332,6 +338,157 @@ async def triage_job(
         raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except JobConflictError as exc:
         raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
+_ANSWER_KEY_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+
+
+@router.get("/api/answers", dependencies=[Depends(require_api_key)])
+async def list_answers(repo: RepoDep) -> dict:
+    """Return the local answer bank (never sent to the LLM)."""
+    return {"answers": await repo.list_answers()}
+
+
+@router.put("/api/answers/{key}", dependencies=[Depends(require_api_key)])
+async def put_answer(key: str, payload: AnswerRequest, repo: RepoDep) -> dict:
+    """Create or update one answer bank entry."""
+    if not _ANSWER_KEY_RE.match(key):
+        raise HTTPException(
+            status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Answer key must be 1-64 lowercase letters, digits or underscores",
+        )
+    await repo.upsert_answer(key, payload.label.strip(), payload.answer, payload.sort_order)
+    return {"answers": await repo.list_answers()}
+
+
+@router.delete(
+    "/api/answers/{key}",
+    status_code=http_status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_api_key)],
+)
+async def delete_answer(key: str, repo: RepoDep) -> Response:
+    """Delete one answer bank entry."""
+    await repo.delete_answer(key)
+    return Response(status_code=http_status.HTTP_204_NO_CONTENT)
+
+
+async def generate_pack_or_http_error(request: Request, job_id: int) -> dict:
+    """Shared by the API and UI: generate a pack and map failures to HTTP errors."""
+    try:
+        return await pack_service.create_pack(
+            request.app.state.repo,
+            request.app.state.pack_handler,
+            job_id,
+            max_daily_packs=request.app.state.settings.max_daily_packs,
+            current_profile_sha256=request.app.state.loaded_profile.sha256,
+        )
+    except ResourceNotFoundError as exc:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except pack_service.PackUnavailableError as exc:
+        raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except pack_service.PackQuotaExceededError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_429_TOO_MANY_REQUESTS, detail=str(exc)
+        ) from exc
+    except Exception as exc:  # LLM / network failure: report, never crash the server
+        raise HTTPException(
+            status_code=http_status.HTTP_502_BAD_GATEWAY,
+            detail=f"Could not generate the pack: {type(exc).__name__}",
+        ) from exc
+
+
+@router.post("/api/jobs/{job_id}/pack", dependencies=[Depends(require_api_key)])
+async def create_pack(job_id: int, request: Request) -> dict:
+    """Generate a new application pack (CV suggestions + cover letter draft)."""
+    return await generate_pack_or_http_error(request, job_id)
+
+
+@router.get("/api/jobs/{job_id}/pack", dependencies=[Depends(require_api_key)])
+async def get_pack(job_id: int, repo: RepoDep) -> dict:
+    """Return the latest application pack for a job."""
+    pack = await repo.get_latest_pack(job_id)
+    if pack is None:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail="No pack yet")
+    return pack
+
+
+@router.put("/api/jobs/{job_id}/pack/cover-letter", dependencies=[Depends(require_api_key)])
+async def put_cover_letter(job_id: int, payload: CoverLetterRequest, repo: RepoDep) -> dict:
+    """Save the user's edited cover letter."""
+    try:
+        await repo.update_pack_cover_letter(job_id, payload.text)
+    except ResourceNotFoundError as exc:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    pack = await repo.get_latest_pack(job_id)
+    assert pack is not None
+    return pack
+
+
+async def mark_applied(
+    repo: JobRepository, job_id: int, cv_sha256: str | None, notes: str | None
+) -> dict:
+    """Mark a job APPLIED with the given CV, or the newest uploaded CV when none is given."""
+    if cv_sha256 is None:
+        blobs = await repo.list_cv_blobs()
+        if not blobs:
+            raise JobConflictError(
+                "Upload the CV you sent (CV Snapshots page) before marking the job as applied."
+            )
+        cv_sha256 = blobs[0]["sha256"]
+    return await repo.update_triage_status(job_id, "APPLIED", cv_sha256=cv_sha256, notes=notes)
+
+
+@router.post("/api/jobs/{job_id}/applied", dependencies=[Depends(require_api_key)])
+async def post_applied(job_id: int, payload: MarkAppliedRequest, repo: RepoDep) -> dict:
+    """Record that the user submitted the application themselves."""
+    try:
+        detail = await mark_applied(repo, job_id, payload.cv_sha256, payload.notes)
+    except ResourceNotFoundError as exc:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except JobConflictError as exc:
+        raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return {"job_id": job_id, "triage_status": detail["triage_status"]}
+
+
+async def _panel_job(repo: JobRepository, job_id: int) -> dict:
+    detail = await repo.get_job_detail(job_id)
+    assert detail is not None
+    evaluation = detail.get("evaluation") or {}
+    return {
+        "job_id": job_id,
+        "title": detail.get("title"),
+        "company": detail.get("company"),
+        "url": detail.get("raw_url") or detail.get("canonical_url"),
+        "tier": evaluation.get("tier"),
+        "triage_status": detail.get("triage_status"),
+        "pack": await repo.get_latest_pack(job_id),
+    }
+
+
+@router.get("/api/panel", dependencies=[Depends(require_api_key)])
+async def get_panel(
+    repo: RepoDep,
+    url: str | None = Query(default=None, max_length=4000),
+    job_id: int | None = Query(default=None),
+) -> dict:
+    """Everything the extension side panel shows: matched job, its pack, answers, recent packs."""
+    matched: dict | None = None
+    if job_id is not None:
+        if await repo.get_job_detail(job_id) is None:
+            raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail="Job not found")
+        matched = await _panel_job(repo, job_id)
+    elif url and url.startswith(("http://", "https://")):
+        canonical = canonicalize_url(url)
+        row = await repo.find_layer1_duplicate(
+            canonical.source, canonical.platform_job_id, canonical.canonical_url
+        )
+        if row is not None:
+            matched = await _panel_job(repo, int(row["id"]))
+    return {
+        "job": matched,
+        "answers": await repo.list_answers(),
+        "recent": await repo.list_recent_packs(),
+    }
 
 
 @router.post(

@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block content %}
+<h2 style="margin-top:0;">Saved answers</h2>
+<p class="muted">Application forms keep asking the same questions. Answer them once here and copy them into each form (from the application pack page or the extension side panel). These answers stay in your local database and are <strong>never sent to the AI</strong>. Leave a box empty to skip it.</p>
+
+{% for row in rows %}
+<div class="card">
+  <form hx-post="/ui/answers" style="display:flex; flex-direction:column; gap:0.4rem;">
+    <input type="hidden" name="key" value="{{ row.key }}" />
+    <input type="hidden" name="sort_order" value="{{ row.sort_order }}" />
+    {% if row.builtin %}
+      <input type="hidden" name="label" value="{{ row.label }}" />
+      <label for="a-{{ row.key }}"><strong>{{ row.label }}</strong></label>
+    {% else %}
+      <input type="text" name="label" value="{{ row.label }}" maxlength="200" required aria-label="Question" />
+    {% endif %}
+    <textarea id="a-{{ row.key }}" name="answer" rows="{% if row.key == 'why_this_role' %}4{% else %}2{% endif %}" maxlength="4000">{{ row.answer }}</textarea>
+    <div class="row-actions" style="margin-top:0;">
+      <button class="btn btn-primary" type="submit">Save</button>
+      {% if not row.builtin %}
+        <button class="btn" type="button" hx-post="/ui/answers/{{ row.key }}/delete" hx-confirm="Delete this question?">Delete</button>
+      {% endif %}
+    </div>
+  </form>
+</div>
+{% endfor %}
+
+<div class="card">
+  <h3 style="margin-top:0;">Add your own question</h3>
+  <form hx-post="/ui/answers" style="display:flex; flex-direction:column; gap:0.4rem;">
+    <input type="text" name="label" placeholder="e.g. Are you willing to work shifts?" maxlength="200" required aria-label="Question" />
+    <textarea name="answer" rows="2" maxlength="4000" placeholder="Your answer" aria-label="Answer"></textarea>
+    <div><button class="btn btn-primary" type="submit">Add</button></div>
+  </form>
+</div>
+{% endblock %}

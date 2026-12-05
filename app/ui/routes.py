@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date
 from pathlib import Path
 from typing import Annotated
@@ -13,6 +14,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from app.api.auth import verify_ui_csrf
+from app.api.routes import generate_pack_or_http_error
 from app.db.repositories import JobConflictError, JobRepository, ResourceNotFoundError
 from app.services.accuracy import TIERS, compute_accuracy_report
 from app.services.alert_ingest import (
@@ -22,6 +24,7 @@ from app.services.alert_ingest import (
     mask_email,
     read_eml_uploads,
 )
+from app.services.application_pack import DEFAULT_ANSWER_FIELDS
 from app.services.cv_store import CVTooLargeError, InvalidCVError, store_cv_pdf
 from app.services.evaluator import truncate_jd
 from app.services.outcomes import (
@@ -453,3 +456,136 @@ async def ui_upload_cv(
         storage_path=stored.storage_path,
     )
     return RedirectResponse(url="/ui/cvs", status_code=http_status.HTTP_303_SEE_OTHER)
+
+
+def _hx_redirect(request: Request, url: str) -> Response:
+    if request.headers.get("HX-Request") == "true":
+        return Response(status_code=http_status.HTTP_204_NO_CONTENT, headers={"HX-Redirect": url})
+    return RedirectResponse(url=url, status_code=http_status.HTTP_303_SEE_OTHER)
+
+
+def _answer_rows(saved: list[dict]) -> list[dict]:
+    """Suggested questions first (filled or not), then the user's own questions."""
+    by_key = {row["key"]: row for row in saved}
+    rows: list[dict] = []
+    for order, (key, label) in enumerate(DEFAULT_ANSWER_FIELDS):
+        row = by_key.pop(key, None)
+        rows.append(
+            {
+                "key": key,
+                "label": label,
+                "answer": row["answer"] if row else "",
+                "sort_order": order,
+                "builtin": True,
+            }
+        )
+    for row in saved:
+        if row["key"] in by_key:
+            rows.append({**row, "builtin": False})
+    return rows
+
+
+@router.get("/ui/jobs/{job_id}/pack", response_class=HTMLResponse)
+async def pack_page(
+    job_id: int,
+    request: Request,
+    repo: RepoDep,
+    error: str | None = Query(default=None, max_length=500),
+) -> HTMLResponse:
+    """Application pack: CV suggestions, cover letter, answers, and the applied button."""
+    detail = await repo.get_job_detail(
+        job_id, current_profile_sha256=request.app.state.loaded_profile.sha256
+    )
+    if detail is None:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail="Job not found")
+    pack = await repo.get_latest_pack(job_id)
+    answers = [row for row in await repo.list_answers() if row["answer"].strip()]
+    return templates.TemplateResponse(
+        request,
+        "application_pack.html",
+        {
+            **_base_context(request),
+            "job": detail,
+            "pack": pack,
+            "pack_is_stale": bool(
+                pack and pack["profile_sha256"] != request.app.state.loaded_profile.sha256
+            ),
+            "answers": answers,
+            "cvs": await repo.list_cv_blobs(),
+            "error": error,
+            "packs_left": max(
+                0,
+                request.app.state.settings.max_daily_packs - await repo.count_daily_packs(),
+            ),
+        },
+    )
+
+
+@router.post("/ui/jobs/{job_id}/pack", dependencies=[Depends(verify_ui_csrf)])
+async def ui_generate_pack(job_id: int, request: Request) -> Response:
+    """Generate (or regenerate) the pack, then reload the pack page."""
+    try:
+        await generate_pack_or_http_error(request, job_id)
+    except HTTPException as exc:
+        if exc.status_code == http_status.HTTP_404_NOT_FOUND:
+            raise
+        return _hx_redirect(
+            request, f"/ui/jobs/{job_id}/pack?" + urlencode({"error": str(exc.detail)})
+        )
+    return _hx_redirect(request, f"/ui/jobs/{job_id}/pack")
+
+
+@router.post("/ui/jobs/{job_id}/pack/cover-letter", dependencies=[Depends(verify_ui_csrf)])
+async def ui_save_cover_letter(
+    job_id: int,
+    request: Request,
+    repo: RepoDep,
+    text: Annotated[str, Form(max_length=8000)] = "",
+    reset: Annotated[str | None, Form()] = None,
+) -> Response:
+    """Save the edited cover letter, or restore the generated draft."""
+    try:
+        await repo.update_pack_cover_letter(job_id, None if reset else text)
+    except ResourceNotFoundError as exc:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return _hx_redirect(request, f"/ui/jobs/{job_id}/pack")
+
+
+@router.get("/ui/answers", response_class=HTMLResponse)
+async def answers_page(request: Request, repo: RepoDep) -> HTMLResponse:
+    """Answer bank for screening questions."""
+    return templates.TemplateResponse(
+        request,
+        "answers.html",
+        {**_base_context(request), "rows": _answer_rows(await repo.list_answers())},
+    )
+
+
+_SLUG_RE = re.compile(r"[^a-z0-9]+")
+
+
+@router.post("/ui/answers", dependencies=[Depends(verify_ui_csrf)])
+async def ui_save_answer(
+    request: Request,
+    repo: RepoDep,
+    label: Annotated[str, Form(min_length=1, max_length=200)],
+    answer: Annotated[str, Form(max_length=4000)] = "",
+    key: Annotated[str | None, Form(max_length=64)] = None,
+    sort_order: Annotated[int, Form(ge=0, le=10000)] = 100,
+) -> Response:
+    """Save one answer; a new question gets a key derived from its label."""
+    clean_key = (key or "").strip()
+    if not re.fullmatch(r"[a-z0-9_]{1,64}", clean_key):
+        clean_key = ("q_" + _SLUG_RE.sub("_", label.lower()).strip("_"))[:64].rstrip("_")
+    if not answer.strip():
+        await repo.delete_answer(clean_key)
+    else:
+        await repo.upsert_answer(clean_key, label.strip(), answer.strip(), sort_order)
+    return _hx_redirect(request, "/ui/answers")
+
+
+@router.post("/ui/answers/{key}/delete", dependencies=[Depends(verify_ui_csrf)])
+async def ui_delete_answer(key: str, request: Request, repo: RepoDep) -> Response:
+    """Delete one answer."""
+    await repo.delete_answer(key)
+    return _hx_redirect(request, "/ui/answers")

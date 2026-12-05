@@ -667,6 +667,114 @@ class JobRepository:
         )
         return [dict(row) for row in await cur.fetchall()]
 
+    async def list_answers(self) -> list[dict[str, Any]]:
+        """Return the answer bank ordered for display."""
+        cur = await self.db.execute(
+            "SELECT key, label, answer, sort_order, updated_at FROM answer_bank "
+            "ORDER BY sort_order, label"
+        )
+        return [dict(row) for row in await cur.fetchall()]
+
+    async def upsert_answer(self, key: str, label: str, answer: str, sort_order: int) -> None:
+        """Insert or replace one reusable screening-question answer."""
+        await self.db.execute(
+            """
+            INSERT INTO answer_bank (key, label, answer, sort_order, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET
+                label = excluded.label,
+                answer = excluded.answer,
+                sort_order = excluded.sort_order,
+                updated_at = excluded.updated_at
+            """,
+            (key, label, answer, sort_order, utc_now_iso()),
+        )
+        await self.db.commit()
+
+    async def delete_answer(self, key: str) -> None:
+        """Remove one answer bank entry; missing keys are ignored."""
+        await self.db.execute("DELETE FROM answer_bank WHERE key = ?", (key,))
+        await self.db.commit()
+
+    async def save_application_pack(self, job_id: int, pack: dict[str, Any]) -> int:
+        """Store a newly generated application pack and return its id."""
+        now = utc_now_iso()
+        cur = await self.db.execute(
+            """
+            INSERT INTO application_packs (
+                job_id, profile_sha256, prompt_version, model, cv_suggestions_json,
+                dropped_suggestions_json, cover_letter, warnings_json, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                job_id,
+                pack["profile_sha256"],
+                pack["prompt_version"],
+                pack["model"],
+                json.dumps(pack["cv_suggestions"], ensure_ascii=False),
+                json.dumps(pack["dropped_suggestions"], ensure_ascii=False),
+                pack["cover_letter"],
+                json.dumps(pack["warnings"], ensure_ascii=False),
+                now,
+                now,
+            ),
+        )
+        await self.db.commit()
+        return int(cur.lastrowid or 0)
+
+    async def get_latest_pack(self, job_id: int) -> dict[str, Any] | None:
+        """Return the newest application pack for a job, decoded, or None."""
+        cur = await self.db.execute(
+            "SELECT * FROM application_packs WHERE job_id = ? ORDER BY id DESC LIMIT 1",
+            (job_id,),
+        )
+        row = await cur.fetchone()
+        if row is None:
+            return None
+        pack = dict(row)
+        pack["cv_suggestions"] = json.loads(pack.pop("cv_suggestions_json"))
+        pack["dropped_suggestions"] = json.loads(pack.pop("dropped_suggestions_json"))
+        pack["warnings"] = json.loads(pack.pop("warnings_json"))
+        pack["cover_letter_final"] = pack["cover_letter_edited"] or pack["cover_letter"]
+        return pack
+
+    async def update_pack_cover_letter(self, job_id: int, text: str | None) -> None:
+        """Save the user's edited cover letter on the latest pack (None restores the draft)."""
+        pack = await self.get_latest_pack(job_id)
+        if pack is None:
+            raise ResourceNotFoundError(f"No application pack for job {job_id}")
+        await self.db.execute(
+            "UPDATE application_packs SET cover_letter_edited = ?, updated_at = ? WHERE id = ?",
+            (text, utc_now_iso(), pack["id"]),
+        )
+        await self.db.commit()
+
+    async def list_recent_packs(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Jobs with a pack, newest pack first, for the extension's job picker."""
+        cur = await self.db.execute(
+            """
+            SELECT j.id AS job_id, j.title, j.company, j.triage_status,
+                   MAX(p.created_at) AS pack_created_at
+            FROM application_packs p
+            JOIN jobs j ON j.id = p.job_id
+            GROUP BY j.id
+            ORDER BY pack_created_at DESC
+            LIMIT ?
+            """,
+            (limit,),
+        )
+        return [dict(row) for row in await cur.fetchall()]
+
+    async def count_daily_packs(self, utc_day_prefix: str | None = None) -> int:
+        """Count application packs generated today (UTC) for the pack quota."""
+        day = utc_day_prefix or datetime.now(UTC).strftime("%Y-%m-%d")
+        cur = await self.db.execute(
+            "SELECT COUNT(*) AS cnt FROM application_packs WHERE created_at LIKE ?",
+            (f"{day}%",),
+        )
+        row = await cur.fetchone()
+        return int(row["cnt"]) if row is not None else 0
+
     async def upsert_cv_blob(
         self,
         *,

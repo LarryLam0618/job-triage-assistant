@@ -1,0 +1,133 @@
+{% extends "base.html" %}
+{% block content %}
+<p><a href="/ui/jobs/{{ job.id }}" style="color:var(--accent);">&larr; Back to job #{{ job.id }}</a></p>
+
+<div class="card">
+  <h2 style="margin-top:0;">Application pack: {{ job.title or "(Untitled Role)" }}</h2>
+  <p class="muted" style="margin-top:0;">{{ job.company or "Unknown Company" }}
+    {% if job.evaluation %} | <span class="badge {% if job.evaluation.tier == 'Strong Match' %}badge-strong{% elif job.evaluation.tier == 'Hard Reject' %}badge-reject{% else %}badge-stretch{% endif %}">{{ job.evaluation.tier }}</span>{% endif %}
+    | <a href="{{ job.raw_url or job.canonical_url }}" target="_blank" rel="noopener" style="color:var(--accent);">Open the posting</a>
+  </p>
+  <p class="muted" style="margin-bottom:0;">This page prepares material for <strong>you</strong> to check, edit and paste into the employer's form. Nothing is submitted for you. Every CV suggestion must quote a project from your <code>base_profile.yaml</code>; anything the AI could not ground is listed separately and not offered for copying.</p>
+</div>
+
+{% if error %}
+  <div class="card" style="border-color:var(--bad);"><strong>Could not generate the pack.</strong> {{ error }}</div>
+{% endif %}
+
+{% if job.extraction_method == "email_alert" %}
+  <div class="card" style="border-color:var(--warn);">
+    <strong>Snippet only.</strong> <span class="muted">Open the posting and capture it with <code>Alt+S</code> first, so the pack is based on the full job description.</span>
+  </div>
+{% else %}
+  <div class="card">
+    <div style="display:flex; flex-wrap:wrap; gap:0.6rem; align-items:center;">
+      <button class="btn btn-primary" hx-post="/ui/jobs/{{ job.id }}/pack" hx-disabled-elt="this" hx-indicator="#pack-spinner"
+        {% if pack %}hx-confirm="Generate a new pack? Your edited cover letter stays on the old pack."{% endif %}>
+        {% if pack %}Regenerate pack{% else %}Generate pack{% endif %}
+      </button>
+      <span id="pack-spinner" class="htmx-indicator muted">Asking Gemini, about 10-30 seconds&hellip;</span>
+      <span class="muted">{{ packs_left }} pack(s) left today.</span>
+    </div>
+    {% if pack %}
+      <p class="muted" style="margin-bottom:0;">Generated {{ pack.created_at[:16].replace("T", " ") }} UTC with {{ pack.model }} ({{ pack.prompt_version }}).
+        {% if pack_is_stale %}<span class="badge badge-stretch">Profile changed since then</span>{% endif %}</p>
+    {% endif %}
+  </div>
+{% endif %}
+
+{% if pack %}
+  {% if pack.warnings %}
+  <div class="card" style="border-color:var(--warn);">
+    <h3 style="margin-top:0;">Check before sending</h3>
+    <ul style="margin:0; padding-left:1.2rem;">
+      {% for warning in pack.warnings %}<li>{{ warning }}</li>{% endfor %}
+    </ul>
+  </div>
+  {% endif %}
+
+  <div class="card">
+    <h3 style="margin-top:0;">CV bullet suggestions</h3>
+    {% if pack.cv_suggestions %}
+      {% for s in pack.cv_suggestions %}
+        <div style="border-top:1px solid var(--border); padding:0.6rem 0;">
+          <div style="display:flex; gap:0.6rem; align-items:flex-start;">
+            <p style="margin:0; flex:1;" id="bullet-{{ loop.index }}">{{ s.rewritten_bullet }}</p>
+            <button class="btn" data-copy-target="bullet-{{ loop.index }}">Copy</button>
+          </div>
+          <p class="muted" style="margin:0.3rem 0 0;">
+            For: &ldquo;{{ s.jd_requirement }}&rdquo;{% if not s.jd_quote_verified %} <span class="badge badge-neutral">paraphrased from JD</span>{% endif %}
+            &middot; Based on <code>{{ s.source_project }}</code>: &ldquo;{{ s.source_quote }}&rdquo;
+          </p>
+        </div>
+      {% endfor %}
+    {% else %}
+      <p class="muted">No suggestion could be grounded in your profile. Add more detail to your projects in <code>base_profile.yaml</code>.</p>
+    {% endif %}
+    {% if pack.dropped_suggestions %}
+      <details style="margin-top:0.6rem;">
+        <summary class="muted">{{ pack.dropped_suggestions|length }} suggestion(s) removed because they were not supported by your profile</summary>
+        <ul>
+          {% for s in pack.dropped_suggestions %}
+            <li><span class="muted">{{ s.drop_reason }}</span><br />{{ s.rewritten_bullet }}</li>
+          {% endfor %}
+        </ul>
+      </details>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <h3 style="margin-top:0;">Cover letter {% if pack.cover_letter_edited %}<span class="badge badge-progress">edited</span>{% endif %}</h3>
+    <form hx-post="/ui/jobs/{{ job.id }}/pack/cover-letter">
+      <textarea id="cover-letter" name="text" rows="16" maxlength="8000" style="width:100%; font-family:inherit; line-height:1.5;">{{ pack.cover_letter_final }}</textarea>
+      <div class="row-actions">
+        <button class="btn btn-primary" type="submit">Save edits</button>
+        <button class="btn" type="button" data-copy-target="cover-letter">Copy</button>
+        {% if pack.cover_letter_edited %}
+          <button class="btn" type="submit" name="reset" value="1" hx-confirm="Discard your edits and restore the generated draft?">Restore draft</button>
+        {% endif %}
+        <span class="muted">Replace <code>[Your Name]</code> before sending.</span>
+      </div>
+    </form>
+  </div>
+{% endif %}
+
+<div class="card">
+  <h3 style="margin-top:0;">Your saved answers</h3>
+  {% if answers %}
+    <table>
+      <tbody>
+        {% for a in answers %}
+          <tr>
+            <td style="width:35%;" class="muted">{{ a.label }}</td>
+            <td id="answer-{{ a.key }}" style="white-space:pre-wrap;">{{ a.answer }}</td>
+            <td style="width:1%;"><button class="btn" data-copy-target="answer-{{ a.key }}">Copy</button></td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  {% else %}
+    <p class="muted" style="margin-top:0;">No answers yet.</p>
+  {% endif %}
+  <p class="muted" style="margin-bottom:0;"><a href="/ui/answers" style="color:var(--accent);">Edit answers</a> (salary, notice period, right to work&hellip;). They stay on this computer and are never sent to the AI.</p>
+</div>
+
+<div class="card">
+  <h3 style="margin-top:0;">After you submit</h3>
+  {% if job.application %}
+    <p style="margin:0;">Recorded as applied on {{ job.application.applied_at[:10] }} with <strong>{{ job.application.original_filename }}</strong>. <a href="/ui/jobs/{{ job.id }}" style="color:var(--accent);">Log replies and interviews</a>.</p>
+  {% elif cvs %}
+    <form hx-post="/ui/jobs/{{ job.id }}/triage" hx-swap="none" hx-on::after-request="location.reload()" style="display:flex; flex-wrap:wrap; gap:0.5rem; align-items:center;">
+      <input type="hidden" name="triage_status" value="APPLIED" />
+      <label class="muted" for="cv-select">CV you sent</label>
+      <select id="cv-select" name="cv_sha256" required>
+        {% for cv in cvs %}<option value="{{ cv.sha256 }}">{{ cv.original_filename }} ({{ cv.sha256[:8] }})</option>{% endfor %}
+      </select>
+      <button class="btn btn-primary" type="submit">I submitted this application</button>
+    </form>
+    <p class="muted" style="margin-bottom:0;">This starts the outcome timeline, so the Outcomes page can show your reply rate.</p>
+  {% else %}
+    <p class="muted" style="margin:0;"><a href="/ui/cvs" style="color:var(--accent);">Upload the CV PDF you send</a>, then mark the job as applied here.</p>
+  {% endif %}
+</div>
+{% endblock %}

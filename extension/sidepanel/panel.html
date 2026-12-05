@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Application helper</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0; padding: 0.8rem; color: #0f172a; font-size: 14px; }
+    h1 { font-size: 1rem; margin: 0 0 0.2rem; }
+    h2 { font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.04em; color: #475569; margin: 1rem 0 0.4rem; }
+    .muted { color: #64748b; font-size: 0.85rem; }
+    .item { border: 1px solid #e2e8f0; border-radius: 6px; padding: 0.5rem; margin-bottom: 0.5rem; }
+    .item .label { color: #64748b; font-size: 0.78rem; margin-bottom: 0.25rem; }
+    .item .text { white-space: pre-wrap; max-height: 9rem; overflow: auto; }
+    button { padding: 0.3rem 0.65rem; border: 1px solid #cbd5e1; background: #fff; border-radius: 5px; cursor: pointer; font-size: 0.82rem; }
+    button.primary { background: #0284c7; color: #fff; border-color: #0284c7; font-weight: 600; }
+    select { width: 100%; padding: 0.3rem; margin-top: 0.3rem; }
+    .row { display: flex; gap: 0.4rem; align-items: center; margin-top: 0.4rem; flex-wrap: wrap; }
+    #error { color: #b91c1c; }
+  </style>
+</head>
+<body>
+  <h1 id="title">Application helper</h1>
+  <div id="company" class="muted"></div>
+  <p id="status" class="muted"></p>
+  <p id="error"></p>
+  <div id="picker" hidden>
+    <label class="muted" for="recent">Jobs with an application pack</label>
+    <select id="recent"></select>
+  </div>
+  <div class="row">
+    <button id="open-pack" hidden>Open pack page</button>
+    <button id="refresh">Refresh</button>
+  </div>
+  <div id="sections"></div>
+  <div id="applied-box" hidden>
+    <h2>After you submit</h2>
+    <p class="muted">Only press this after you have submitted the form yourself. It records the application with your newest uploaded CV.</p>
+    <button id="mark-applied" class="primary">I submitted this application</button>
+  </div>
+  <script type="module" src="panel.js"></script>
+</body>
+</html>

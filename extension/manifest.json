@@ -1,12 +1,13 @@
 {
   "manifest_version": 3,
   "name": "Local Job Triage Capture",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Capture clean job descriptions to the local 127.0.0.1 Job Triage Assistant.",
   "permissions": [
     "activeTab",
     "scripting",
-    "storage"
+    "storage",
+    "sidePanel"
   ],
   "host_permissions": [
     "http://127.0.0.1/*",
@@ -26,6 +27,16 @@
         "default": "Alt+S"
       },
       "description": "Capture the active job posting"
+    },
+    "open-apply-panel": {
+      "suggested_key": {
+        "default": "Alt+P"
+      },
+      "description": "Open the application helper for this page"
     }
-  }
+  },
+  "side_panel": {
+    "default_path": "sidepanel/panel.html"
+  },
+  "minimum_chrome_version": "116"
 }

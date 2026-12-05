@@ -41,6 +41,8 @@
     .bar-track { background: #0b1120; border-radius: 3px; width: 100%; }
     .tier-btns { display: flex; flex-wrap: wrap; gap: 0.6rem; }
     .tier-btns .btn { font-size: 1rem; padding: 0.6rem 1.1rem; }
+    .htmx-indicator { display: none; }
+    .htmx-request .htmx-indicator, .htmx-request.htmx-indicator { display: inline; }
     pre { background: #0b1120; padding: 0.8rem; border-radius: 6px; overflow-x: auto; white-space: pre-wrap; font-size: 0.84rem; }
   </style>
 </head>
@@ -49,6 +51,7 @@
     <div>
       <a href="/">Job Triage Assistant</a>
       <a href="/ui/alerts">Email Alerts</a>
+      <a href="/ui/answers">Answers</a>
       <a href="/ui/labels">Label</a>
       <a href="/ui/accuracy">Accuracy</a>
       <a href="/ui/skills">Skill Gaps</a>
@@ -60,5 +63,34 @@
   <main>
     {% block content %}{% endblock %}
   </main>
+  <script>
+    document.addEventListener("click", async (event) => {
+      const button = event.target.closest("[data-copy-target]");
+      if (!button) return;
+      event.preventDefault();
+      const source = document.getElementById(button.dataset.copyTarget);
+      if (!source) return;
+      const text = "value" in source ? source.value : source.innerText;
+      const value = text.trim();
+      let copied = false;
+      try {
+        await navigator.clipboard.writeText(value);
+        copied = true;
+      } catch {
+        // Fallback for browsers or frames that deny the async clipboard API.
+        const scratch = document.createElement("textarea");
+        scratch.value = value;
+        scratch.setAttribute("readonly", "");
+        scratch.style.position = "fixed";
+        scratch.style.opacity = "0";
+        document.body.append(scratch);
+        scratch.select();
+        copied = document.execCommand("copy");
+        scratch.remove();
+      }
+      button.textContent = copied ? "Copied" : "Select and copy manually";
+      if (copied) setTimeout(() => { button.textContent = "Copy"; }, 1200);
+    });
+  </script>
 </body>
 </html>

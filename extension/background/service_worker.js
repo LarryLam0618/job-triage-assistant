@@ -58,8 +58,20 @@ chrome.action.onClicked.addListener(async (tab) => {
   await captureActiveTab(tab);
 });
 
-chrome.commands.onCommand.addListener(async (command) => {
+function openApplyPanel(tab) {
+  if (!tab?.id) return;
+  // Open first: sidePanel.open must run while the shortcut still counts as a user gesture.
+  chrome.sidePanel.open({ tabId: tab.id }).catch(() => {});
+  // The shortcut grants activeTab, so tab.url is readable here without the "tabs" permission.
+  chrome.storage.session.set({ panelTarget: { url: tab.url || "", at: Date.now() } });
+}
+
+chrome.commands.onCommand.addListener(async (command, tab) => {
+  if (command === "open-apply-panel") {
+    openApplyPanel(tab);
+    return;
+  }
   if (command !== "capture-job") return;
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  await captureActiveTab(tab);
+  const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  await captureActiveTab(activeTab);
 });

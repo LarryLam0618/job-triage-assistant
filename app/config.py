@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     extension_id: str = ""
     llm_max_rpm: int = Field(default=12, ge=1)
     max_daily_evals: int = Field(default=100, ge=1)
+    max_daily_packs: int = Field(default=20, ge=1)
     sqlite_path: Path = Path("/app/data/jobs.db")
     cv_blob_dir: Path = Path("/app/data/cv_blobs")
     backup_dir: Path = Path("/app/data/backups")
