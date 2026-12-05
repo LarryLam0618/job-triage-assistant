@@ -145,6 +145,7 @@ def build_fenced_prompt(
     company: str | None = None,
     title: str | None = None,
     max_jd_chars: int = DEFAULT_MAX_JD_CHARS,
+    snippet_only: bool = False,
 ) -> tuple[str, str, bool]:
     """Build system and nonce-fenced user prompts from the PII-free profile."""
     bounded_jd, was_truncated = truncate_jd(jd_text, limit=max_jd_chars)
@@ -179,6 +180,13 @@ def build_fenced_prompt(
         "warning_flag if a suggestion references a missing keyword.\n\n"
         f"Candidate Base Profile (JSON):\n{json.dumps(profile_payload, ensure_ascii=False)}"
     )
+    if snippet_only:
+        system_prompt += (
+            "\n\nThis posting is only a short job-alert email snippet, not the full job "
+            "description. Most requirements are unknown: use 'Hard Reject' only when the "
+            "snippet itself states a disqualifier, prefer 'Stretch / Ambiguous' when the "
+            "snippet is too short to judge, and list only missing_keywords the snippet names."
+        )
     user_prompt = (
         f"Company: {safe_company}\nTitle: {safe_title}\n{open_tag}\n{safe_jd}\n{close_tag}"
     )
@@ -324,11 +332,13 @@ class GeminiEvaluator:
                 retry_at=next_quota_reset(),
             )
 
+        snippet_only = job.get("extraction_method") == "email_alert"
         system_prompt, user_prompt, was_truncated = build_fenced_prompt(
             job["cleaned_jd_text"],
             self.loaded_profile,
             company=job.get("company"),
             title=job.get("title"),
+            snippet_only=snippet_only,
         )
 
         await self.limiter.acquire()
@@ -358,7 +368,7 @@ class GeminiEvaluator:
         return {
             "was_truncated": was_truncated,
             "profile_sha256": self.loaded_profile.sha256,
-            "prompt_version": PROMPT_VERSION,
+            "prompt_version": f"{PROMPT_VERSION}-snippet" if snippet_only else PROMPT_VERSION,
             "provider": "gemini",
             "model": self.settings.gemini_model,
             "tier": grounded.tier,

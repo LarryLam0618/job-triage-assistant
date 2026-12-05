@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import date
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi import status as http_status
@@ -14,6 +15,13 @@ from fastapi.templating import Jinja2Templates
 from app.api.auth import verify_ui_csrf
 from app.db.repositories import JobConflictError, JobRepository, ResourceNotFoundError
 from app.services.accuracy import TIERS, compute_accuracy_report
+from app.services.alert_ingest import (
+    MAX_UPLOAD_FILES,
+    UploadRejectedError,
+    ingest_raw_emails,
+    mask_email,
+    read_eml_uploads,
+)
 from app.services.cv_store import CVTooLargeError, InvalidCVError, store_cv_pdf
 from app.services.evaluator import truncate_jd
 from app.services.outcomes import (
@@ -76,11 +84,13 @@ async def inbox_page(
         eval_status = "FAILED_PERMANENT"
     elif tab == "applied":
         triage_status = "APPLIED"
+    extraction_method = "email_alert" if tab == "alerts" else None
 
     items, total = await repo.list_jobs(
         triage_status=triage_status,
         eval_status=eval_status,
         tier=tier,
+        extraction_method=extraction_method,
         q=q.strip() or None,
         limit=100,
     )
@@ -167,6 +177,80 @@ async def ui_delete_application_event(
     except ResourceNotFoundError as exc:
         raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return _refresh_or_redirect(request, f"/ui/jobs/{job_id}")
+
+
+@router.get("/ui/alerts", response_class=HTMLResponse)
+async def alerts_page(request: Request, repo: RepoDep) -> HTMLResponse:
+    """Email-alert setup, status, manual check and .eml import."""
+    settings = request.app.state.settings
+    poller = request.app.state.alert_poller
+    return templates.TemplateResponse(
+        request,
+        "alerts.html",
+        {
+            **_base_context(request),
+            "poller": poller,
+            "settings": settings,
+            "mailbox": mask_email(settings.imap_user) if settings.imap_user else None,
+            "recent": await repo.list_alert_messages(),
+            "flash": request.query_params.get("result"),
+            "max_files": MAX_UPLOAD_FILES,
+        },
+    )
+
+
+def _summary_text(summary: dict) -> str:
+    return (
+        f"Read {summary['emails_read']} email(s): {summary['emails_new']} new, "
+        f"{summary['emails_already_seen']} already imported. "
+        f"Found {summary['jobs_found']} job(s): {summary['jobs_new']} added, "
+        f"{summary['jobs_duplicate']} already in your inbox."
+        + (
+            f" {summary['unresolved_links']} link(s) could not be read."
+            if summary["unresolved_links"]
+            else ""
+        )
+    )
+
+
+@router.post("/ui/alerts/check", dependencies=[Depends(verify_ui_csrf)])
+async def ui_check_alerts(request: Request) -> Response:
+    """Run the mailbox check now from the UI."""
+    poller = request.app.state.alert_poller
+    if not poller.configured:
+        raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail="Not configured")
+    try:
+        summary = await poller.run_once()
+        message = _summary_text(summary.as_dict())
+    except Exception:  # noqa: BLE001 - shown on the page via poller.last_error
+        message = "Check failed; see the error below."
+    return _redirect_with_message(request, message)
+
+
+@router.post("/ui/alerts/import", dependencies=[Depends(verify_ui_csrf)])
+async def ui_import_alerts(
+    request: Request,
+    repo: RepoDep,
+    files: Annotated[list[UploadFile], File(...)],
+) -> Response:
+    """Import saved .eml files from the UI."""
+    try:
+        raws = await read_eml_uploads(files)
+    except UploadRejectedError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_413_CONTENT_TOO_LARGE, detail=str(exc)
+        ) from exc
+    summary = await ingest_raw_emails(
+        repo, request.app.state.worker, raws, via="upload", allowed_domains=None
+    )
+    return _redirect_with_message(request, _summary_text(summary.as_dict()))
+
+
+def _redirect_with_message(request: Request, message: str) -> Response:
+    url = "/ui/alerts?" + urlencode({"result": message})
+    if request.headers.get("HX-Request") == "true":
+        return Response(status_code=http_status.HTTP_204_NO_CONTENT, headers={"HX-Redirect": url})
+    return RedirectResponse(url=url, status_code=http_status.HTTP_303_SEE_OTHER)
 
 
 @router.get("/ui/labels", response_class=HTMLResponse)

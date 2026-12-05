@@ -20,6 +20,13 @@
   </div>
 </div>
 
+{% if job.extraction_method == "email_alert" %}
+<div class="card" style="border-color:var(--accent);">
+  <strong>From a job-alert email: snippet only.</strong>
+  <span class="muted">This was judged from the few lines in the alert email. If it looks interesting, <a href="{{ job.canonical_url }}" target="_blank" rel="noopener" style="color:var(--accent);">open the posting</a> and press <code>Alt+S</code> with the extension: the full description replaces the snippet and the job is re-evaluated.</span>
+</div>
+{% endif %}
+
 {% if job.evaluation %}
 <div class="card">
   <h3 style="margin-top:0;">Evaluation: {{ job.evaluation.tier }}</h3>

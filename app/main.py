@@ -15,6 +15,7 @@ from app.api.routes import router as api_router
 from app.config import Settings, load_base_profile
 from app.db.database import DEFAULT_MIGRATIONS_DIR, open_db, run_migrations
 from app.db.repositories import JobRepository
+from app.services.alert_ingest import AlertPoller
 from app.services.evaluator import GeminiEvaluator
 from app.services.worker import EvalHandler, EvalWorker
 from app.ui.routes import router as ui_router
@@ -64,17 +65,21 @@ def create_app(
         worker = EvalWorker(repo=repo, eval_handler=active_eval_handler)
         await worker.recover_and_enqueue_on_startup()
         worker.start()
+        alert_poller = AlertPoller(repo, worker, active_settings)
+        alert_poller.start()
 
         app_instance.state.settings = active_settings
         app_instance.state.loaded_profile = loaded_profile
         app_instance.state.db = db
         app_instance.state.repo = repo
         app_instance.state.worker = worker
+        app_instance.state.alert_poller = alert_poller
         app_instance.state.ui_csrf_token = secrets.token_hex(32)
 
         try:
             yield
         finally:
+            await alert_poller.stop()
             await worker.stop()
             await db.close()
 

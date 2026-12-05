@@ -25,7 +25,7 @@ class JobCaptureResponse(BaseModel):
 
     job_id: int
     eval_status: str
-    duplicate_status: Literal["new", "exact_duplicate", "possible_duplicate"]
+    duplicate_status: Literal["new", "exact_duplicate", "possible_duplicate", "upgraded_from_alert"]
     is_possible_duplicate: bool = False
     duplicate_of_job_id: int | None = None
 

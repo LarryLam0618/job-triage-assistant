@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block content %}
+<h2 style="margin-top:0;">Job-alert emails</h2>
+<p class="muted">JobsDB, LinkedIn and Indeed already run your saved searches and email new matches. This page reads those emails (read-only) and adds each job to your inbox, judged from the email snippet. Open the interesting ones and capture them with the extension for a full evaluation.</p>
+
+{% if flash %}
+  <div class="card" style="border-color:var(--ok);">{{ flash }}</div>
+{% endif %}
+
+<div class="card">
+  <h3 style="margin-top:0;">Mailbox</h3>
+  {% if poller.configured %}
+    <p style="margin-top:0;">Reading <strong>{{ mailbox }}</strong>, folder <code>{{ settings.imap_folder }}</code>, from {{ settings.sender_domains|join(", ") }}, last {{ settings.email_lookback_days }} days.
+      {% if settings.email_poll_minutes %}Checks every {{ settings.email_poll_minutes }} minutes.{% else %}Automatic checks are off (EMAIL_POLL_MINUTES=0).{% endif %}
+    </p>
+    <p class="muted">
+      {% if poller.last_run_at %}Last check: {{ poller.last_run_at[:16].replace("T", " ") }} UTC.{% else %}Not checked yet since the app started.{% endif %}
+      {% if poller.last_summary %} Added {{ poller.last_summary.jobs_new }} job(s) from {{ poller.last_summary.emails_new }} new email(s).{% endif %}
+    </p>
+    {% if poller.last_error %}
+      <p style="color:#fca5a5;"><strong>Last check failed:</strong> {{ poller.last_error }}</p>
+    {% endif %}
+    <button class="btn btn-primary" hx-post="/ui/alerts/check" hx-disabled-elt="this">Check now</button>
+  {% else %}
+    <p style="margin-top:0;">Not connected. Follow the steps below, or import saved emails instead.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h3 style="margin-top:0;">Import saved emails (.eml)</h3>
+  <p class="muted" style="margin-top:0;">Works with any mail app: save or download alert emails as .eml files and drop them here (up to {{ max_files }} at a time, 2 MB each). Forwarded alerts work too.</p>
+  <form hx-post="/ui/alerts/import" hx-encoding="multipart/form-data" style="display:flex; gap:0.5rem; flex-wrap:wrap; align-items:center;">
+    <input type="file" name="files" accept=".eml,message/rfc822" multiple required />
+    <button class="btn btn-primary" type="submit">Import</button>
+  </form>
+</div>
+
+{% if not poller.configured %}
+<div class="card">
+  <h3 style="margin-top:0;">Connect Gmail (about 10 minutes)</h3>
+  <ol style="margin:0; padding-left:1.2rem;">
+    <li>Turn on job alerts: JobsDB (save a search and switch on email alerts), LinkedIn (Jobs &rarr; set alert), Indeed (Get new jobs by email).</li>
+    <li>In Gmail, create a filter <code>from:(jobsdb.com OR linkedin.com OR indeed.com)</code> &rarr; <em>Apply the label</em> <code>Job Alerts</code>. This app then only opens that label.</li>
+    <li>Turn on 2-Step Verification for your Google account, then create an <em>App password</em> (Google Account &rarr; Security &rarr; App passwords).</li>
+    <li>Add to <code>.env</code>, then restart (<code>docker compose up -d</code>):
+<pre>IMAP_USER=you@gmail.com
+IMAP_PASSWORD=your-16-character-app-password
+IMAP_FOLDER=Job Alerts
+EMAIL_POLL_MINUTES=60</pre>
+    </li>
+  </ol>
+  <p class="muted" style="margin-bottom:0;">The folder is opened read-only and emails are fetched with BODY.PEEK, so nothing is marked as read, moved or deleted. An app password can read your whole mailbox: keep <code>.env</code> private, and revoke the app password in your Google account whenever you stop using this.</p>
+</div>
+{% endif %}
+
+<div class="card">
+  <h3 style="margin-top:0;">Recently imported emails</h3>
+  {% if recent %}
+  <table>
+    <thead><tr><th>Received</th><th>From</th><th>Subject</th><th class="num">Jobs</th><th class="num">New</th><th class="num">Unread links</th><th>Via</th></tr></thead>
+    <tbody>
+      {% for msg in recent %}
+      <tr>
+        <td>{{ (msg.received_at or msg.processed_at)[:10] }}</td>
+        <td>{{ msg.sender }}</td>
+        <td>{{ msg.subject or "" }}</td>
+        <td class="num">{{ msg.jobs_found }}</td>
+        <td class="num">{{ msg.jobs_new }}</td>
+        <td class="num">{% if msg.unresolved_links %}<span style="color:#fcd34d;">{{ msg.unresolved_links }}</span>{% else %}0{% endif %}</td>
+        <td class="muted">{{ msg.via }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted" style="margin-bottom:0;"><strong>Unread links</strong> are job-title links that could not be mapped to a posting (usually an opaque click-tracking link). If an email shows jobs found = 0 but you can see jobs in it, the portal's email format is not handled yet.</p>
+  {% else %}
+  <p class="muted">None yet.</p>
+  {% endif %}
+</div>
+{% endblock %}

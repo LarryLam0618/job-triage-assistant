@@ -8,6 +8,7 @@
     <a class="tab {% if active_tab == 'reject' %}active{% endif %}" href="/?tab=reject">Hard Reject</a>
     <a class="tab {% if active_tab == 'failed' %}active{% endif %}" href="/?tab=failed">Failed / Retry</a>
     <a class="tab {% if active_tab == 'applied' %}active{% endif %}" href="/?tab=applied">Applied</a>
+    <a class="tab {% if active_tab == 'alerts' %}active{% endif %}" href="/?tab=alerts">From email alerts</a>
   </div>
   <form method="get" action="/" style="display:flex; gap:0.4rem;">
     <input type="hidden" name="tab" value="{{ active_tab }}" />

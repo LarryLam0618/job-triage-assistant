@@ -368,7 +368,7 @@ async def test_unverified_reject_is_stored_and_rendered(tmp_path: Path) -> None:
 
 async def test_outcome_events_api_ui_and_report(tmp_path: Path) -> None:
     settings = _make_settings(tmp_path)
-    app = create_app(settings=settings, eval_handler=None)
+    app = create_app(settings=settings, eval_handler=_stub_eval_success)
     async with app.router.lifespan_context(app):
         repo = app.state.repo
         ids = []
@@ -466,7 +466,7 @@ async def test_outcome_events_api_ui_and_report(tmp_path: Path) -> None:
 
 async def test_skill_gaps_api_and_page(tmp_path: Path) -> None:
     settings = _make_settings(tmp_path)
-    app = create_app(settings=settings, eval_handler=None)
+    app = create_app(settings=settings, eval_handler=_stub_eval_success)
     async with app.router.lifespan_context(app):
         repo = app.state.repo
         for n, (text, missing) in enumerate(
@@ -513,7 +513,7 @@ async def test_skill_gaps_api_and_page(tmp_path: Path) -> None:
 
 async def test_blind_label_queue_and_accuracy(tmp_path: Path) -> None:
     settings = _make_settings(tmp_path)
-    app = create_app(settings=settings, eval_handler=None)
+    app = create_app(settings=settings, eval_handler=_stub_eval_success)
     async with app.router.lifespan_context(app):
         repo = app.state.repo
         job_ids = []

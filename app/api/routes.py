@@ -6,7 +6,6 @@ from datetime import date
 from pathlib import Path
 from typing import Annotated
 
-import aiosqlite
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi import status as http_status
 from fastapi.responses import FileResponse
@@ -24,9 +23,10 @@ from app.api.schemas import (
     JobTriageRequest,
 )
 from app.db.repositories import JobConflictError, JobRepository, ResourceNotFoundError
+from app.services import capture as capture_service
 from app.services.accuracy import compute_accuracy_report, report_to_json
+from app.services.alert_ingest import UploadRejectedError, ingest_raw_emails, read_eml_uploads
 from app.services.cv_store import CVTooLargeError, InvalidCVError, store_cv_pdf
-from app.services.dedup import canonicalize_url, clean_and_hash_jd, detect_fuzzy_duplicate
 from app.services.outcomes import (
     InvalidEventDateError,
     compute_outcome_report,
@@ -57,75 +57,37 @@ async def capture_job(
     response: Response,
     repo: RepoDep,
 ) -> JobCaptureResponse:
-    """Canonicalize, deduplicate pre-LLM, persist, and enqueue a captured job."""
-    cleaned_text, jd_sha256 = clean_and_hash_jd(payload.cleaned_text)
-    if len(cleaned_text) < 20:
-        raise HTTPException(
-            status_code=http_status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="cleaned_text must contain at least 20 non-whitespace characters",
-        )
+    """Canonicalize, deduplicate pre-LLM, persist, and enqueue a captured job.
 
-    canonical = canonicalize_url(payload.raw_url, source_hint=payload.source)
-    platform_job_id = canonical.platform_job_id
-    if platform_job_id is None and payload.platform_job_id:
-        platform_job_id = payload.platform_job_id.strip() or None
-
-    existing = await repo.find_layer1_duplicate(
-        canonical.source, platform_job_id, canonical.canonical_url
-    )
-    if existing is not None:
-        response.status_code = http_status.HTTP_200_OK
-        return JobCaptureResponse(
-            job_id=int(existing["id"]),
-            eval_status=existing["eval_status"],
-            duplicate_status="exact_duplicate",
-            is_possible_duplicate=False,
-            duplicate_of_job_id=int(existing["id"]),
-        )
-
-    dup_of_id = await repo.find_exact_jd_hash_match(jd_sha256)
-    if dup_of_id is None:
-        candidates = await repo.find_recent_fuzzy_candidates()
-        dup_of_id = detect_fuzzy_duplicate(payload.company, payload.title, candidates)
-    is_possible_dup = dup_of_id is not None
-
+    Capturing a job that so far only exists as an email-alert snippet replaces the
+    snippet with the full posting and re-evaluates it.
+    """
     try:
-        job_id = await repo.insert_captured_job(
-            source=canonical.source,
-            platform_job_id=platform_job_id,
-            canonical_url=canonical.canonical_url,
+        outcome = await capture_service.capture_job(
+            repo,
+            request.app.state.worker,
             raw_url=payload.raw_url,
-            company=payload.company.strip() if payload.company else None,
-            title=payload.title.strip() if payload.title else None,
-            cleaned_jd_text=cleaned_text,
-            jd_sha256=jd_sha256,
+            text=payload.cleaned_text,
             extraction_method=payload.extraction_method,
-            is_possible_duplicate=is_possible_dup,
-            duplicate_of_job_id=dup_of_id,
+            source_hint=payload.source,
+            platform_job_id=payload.platform_job_id,
+            company=payload.company,
+            title=payload.title,
         )
-    except aiosqlite.IntegrityError:
-        existing_race = await repo.find_layer1_duplicate(
-            canonical.source, platform_job_id, canonical.canonical_url
-        )
-        if existing_race is not None:
-            response.status_code = http_status.HTTP_200_OK
-            return JobCaptureResponse(
-                job_id=int(existing_race["id"]),
-                eval_status=existing_race["eval_status"],
-                duplicate_status="exact_duplicate",
-                is_possible_duplicate=False,
-                duplicate_of_job_id=int(existing_race["id"]),
-            )
-        raise
+    except capture_service.CaptureTextTooShortError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)
+        ) from exc
 
-    request.app.state.worker.enqueue(job_id)
-    response.status_code = http_status.HTTP_202_ACCEPTED
+    response.status_code = (
+        http_status.HTTP_202_ACCEPTED if outcome.queued else http_status.HTTP_200_OK
+    )
     return JobCaptureResponse(
-        job_id=job_id,
-        eval_status="CAPTURED",
-        duplicate_status="possible_duplicate" if is_possible_dup else "new",
-        is_possible_duplicate=is_possible_dup,
-        duplicate_of_job_id=dup_of_id,
+        job_id=outcome.job_id,
+        eval_status=outcome.eval_status,
+        duplicate_status=outcome.duplicate_status,
+        is_possible_duplicate=outcome.is_possible_duplicate,
+        duplicate_of_job_id=outcome.duplicate_of_job_id,
     )
 
 
@@ -223,6 +185,56 @@ async def get_outcomes(repo: RepoDep) -> dict:
             for a in report["awaiting_reply"]
         ],
     }
+
+
+@router.get("/api/alerts", dependencies=[Depends(require_api_key)])
+async def get_alert_status(request: Request, repo: RepoDep) -> dict:
+    """Email-alert configuration, last run and recently ingested emails."""
+    poller = request.app.state.alert_poller
+    return {
+        "configured": poller.configured,
+        "last_run_at": poller.last_run_at,
+        "last_error": poller.last_error,
+        "last_summary": poller.last_summary.as_dict() if poller.last_summary else None,
+        "recent_emails": await repo.list_alert_messages(),
+    }
+
+
+@router.post("/api/alerts/check", dependencies=[Depends(require_api_key)])
+async def check_alert_emails(request: Request) -> dict:
+    """Read the mailbox now and capture jobs from new alert emails."""
+    poller = request.app.state.alert_poller
+    if not poller.configured:
+        raise HTTPException(
+            status_code=http_status.HTTP_409_CONFLICT,
+            detail="Email alerts are not configured (set IMAP_USER and IMAP_PASSWORD)",
+        )
+    try:
+        summary = await poller.run_once()
+    except Exception as exc:  # noqa: BLE001 - report mailbox errors to the caller
+        raise HTTPException(
+            status_code=http_status.HTTP_502_BAD_GATEWAY, detail=poller.last_error or str(exc)
+        ) from exc
+    return summary.as_dict()
+
+
+@router.post("/api/alerts/import", dependencies=[Depends(require_api_key)])
+async def import_alert_emails(
+    request: Request,
+    repo: RepoDep,
+    files: Annotated[list[UploadFile], File(...)],
+) -> dict:
+    """Import saved .eml alert emails (any sender; links still limited to job portals)."""
+    try:
+        raws = await read_eml_uploads(files)
+    except UploadRejectedError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_413_CONTENT_TOO_LARGE, detail=str(exc)
+        ) from exc
+    summary = await ingest_raw_emails(
+        repo, request.app.state.worker, raws, via="upload", allowed_domains=None
+    )
+    return summary.as_dict()
 
 
 @router.put("/api/jobs/{job_id}/label", dependencies=[Depends(require_api_key)])

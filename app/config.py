@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 FORBIDDEN_PII_KEYS: frozenset[str] = frozenset(
@@ -46,6 +46,26 @@ class Settings(BaseSettings):
     cv_blob_dir: Path = Path("/app/data/cv_blobs")
     backup_dir: Path = Path("/app/data/backups")
     profile_path: Path = Path("/app/config/base_profile.yaml")
+
+    # Job-alert emails (read-only IMAP). Leave IMAP_USER empty to turn this off.
+    imap_host: str = "imap.gmail.com"
+    imap_port: int = Field(default=993, ge=1, le=65535)
+    imap_user: str = ""
+    imap_password: SecretStr = SecretStr("")
+    imap_folder: str = "INBOX"
+    alert_sender_domains: str = "jobsdb.com,linkedin.com,indeed.com,seek.com"
+    email_poll_minutes: int = Field(default=60, ge=0)
+    email_lookback_days: int = Field(default=14, ge=1, le=90)
+
+    @property
+    def email_configured(self) -> bool:
+        return bool(self.imap_user.strip() and self.imap_password.get_secret_value())
+
+    @property
+    def sender_domains(self) -> tuple[str, ...]:
+        return tuple(
+            d.strip().lower().lstrip("@") for d in self.alert_sender_domains.split(",") if d.strip()
+        )
 
 
 class ProjectSummary(BaseModel):

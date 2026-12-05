@@ -1,0 +1,25 @@
+From: JobsDB <noreply@e.jobsdb.com>
+To: candidate@example.com
+Subject: 3 new jobs for Python Developer
+Message-ID: <alert-jobsdb-001@e.jobsdb.com>
+Date: Thu, 04 Dec 2026 08:30:00 +0800
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="b1"
+
+--b1
+Content-Type: text/plain; charset=utf-8
+
+Plain-text part that should be ignored when HTML exists.
+
+--b1
+Content-Type: text/html; charset=utf-8
+
+<div><h2>New jobs for you</h2>
+<div><a href="https://hk.jobsdb.com/job/81234567?type=standard&amp;ref=email">Python Developer</a>
+<div>Kowloon Cloud Ltd</div><div>Kwun Tong</div><div>Build REST APIs with Python and FastAPI. 1-3 years experience.</div></div>
+<div><a href="https://click.mail-tracker.example/c?u=https%3A%2F%2Fhk.jobsdb.com%2Fjob%2F81234568%3Fref%3Dalert&amp;s=9">Backend Engineer (Junior)</a>
+<div>Peak Payments</div><div>Central</div></div>
+<div><a href="https://click.mail-tracker.example/opaque/Zx81Kq">Data Engineer</a><div>Opaque Co</div></div>
+<p><a href="https://hk.jobsdb.com/python-developer-jobs">View more jobs</a></p>
+</div>
+--b1--

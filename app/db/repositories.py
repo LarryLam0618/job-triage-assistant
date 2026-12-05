@@ -38,7 +38,7 @@ class JobRepository:
         if platform_job_id is not None:
             cursor = await self.db.execute(
                 """
-                SELECT id, eval_status, triage_status
+                SELECT id, eval_status, triage_status, extraction_method
                 FROM jobs
                 WHERE (source = ? AND platform_job_id = ?) OR canonical_url = ?
                 LIMIT 1
@@ -48,7 +48,7 @@ class JobRepository:
         else:
             cursor = await self.db.execute(
                 """
-                SELECT id, eval_status, triage_status
+                SELECT id, eval_status, triage_status, extraction_method
                 FROM jobs
                 WHERE canonical_url = ?
                 LIMIT 1
@@ -583,6 +583,90 @@ class JobRepository:
             rows.append(item)
         return rows
 
+    async def upgrade_alert_job_text(
+        self,
+        job_id: int,
+        *,
+        cleaned_jd_text: str,
+        jd_sha256: str,
+        extraction_method: str,
+        company: str | None,
+        title: str | None,
+    ) -> None:
+        """Replace an email-alert snippet with the full posting and queue re-evaluation."""
+        now = utc_now_iso()
+        await self.db.execute(
+            """
+            UPDATE jobs
+            SET cleaned_jd_text = ?,
+                jd_sha256 = ?,
+                extraction_method = ?,
+                company = COALESCE(?, company),
+                title = COALESCE(?, title),
+                eval_status = CASE WHEN eval_status = 'EVALUATING' THEN eval_status
+                                   ELSE 'CAPTURED' END,
+                retry_count = 0,
+                next_retry_at = NULL,
+                last_error = NULL,
+                updated_at = ?
+            WHERE id = ? AND extraction_method = 'email_alert'
+            """,
+            (cleaned_jd_text, jd_sha256, extraction_method, company, title, now, job_id),
+        )
+        await self.db.commit()
+
+    async def processed_alert_message_ids(self, message_ids: list[str]) -> set[str]:
+        """Which of these email Message-IDs were already ingested."""
+        if not message_ids:
+            return set()
+        placeholders = ",".join("?" for _ in message_ids)
+        cur = await self.db.execute(
+            f"SELECT message_id FROM email_alert_messages WHERE message_id IN ({placeholders})",
+            message_ids,
+        )
+        return {row["message_id"] for row in await cur.fetchall()}
+
+    async def record_alert_message(
+        self,
+        *,
+        message_id: str,
+        sender: str,
+        subject: str | None,
+        received_at: str | None,
+        jobs_found: int,
+        jobs_new: int,
+        unresolved_links: int,
+        via: str,
+    ) -> None:
+        """Remember an ingested alert email."""
+        await self.db.execute(
+            """
+            INSERT OR IGNORE INTO email_alert_messages (
+                message_id, sender, subject, received_at, jobs_found, jobs_new,
+                unresolved_links, via, processed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                message_id,
+                sender,
+                subject,
+                received_at,
+                jobs_found,
+                jobs_new,
+                unresolved_links,
+                via,
+                utc_now_iso(),
+            ),
+        )
+        await self.db.commit()
+
+    async def list_alert_messages(self, limit: int = 30) -> list[dict[str, Any]]:
+        """Most recently ingested alert emails."""
+        cur = await self.db.execute(
+            "SELECT * FROM email_alert_messages ORDER BY processed_at DESC LIMIT ?", (limit,)
+        )
+        return [dict(row) for row in await cur.fetchall()]
+
     async def upsert_cv_blob(
         self,
         *,
@@ -628,6 +712,7 @@ class JobRepository:
         triage_status: str | None = None,
         eval_status: str | None = None,
         tier: str | None = None,
+        extraction_method: str | None = None,
         q: str | None = None,
         limit: int = 50,
         offset: int = 0,
@@ -645,6 +730,9 @@ class JobRepository:
         if tier:
             conditions.append("e.tier = ?")
             params.append(tier)
+        if extraction_method:
+            conditions.append("j.extraction_method = ?")
+            params.append(extraction_method)
         if q:
             conditions.append("(j.title LIKE ? OR j.company LIKE ? OR j.cleaned_jd_text LIKE ?)")
             pattern = f"%{q}%"
